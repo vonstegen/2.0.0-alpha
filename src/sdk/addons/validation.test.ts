@@ -2,10 +2,10 @@
 
 import { describe, expect, it } from "vitest";
 import type { AddOnManifest } from "../../core/contracts";
-import { ADDON_CAPABILITIES } from "./contracts";
+import { ADDON_CAPABILITIES, type AddOnSdkManifest } from "./contracts";
 import { validateAddOnManifest } from "./validation";
 
-const validManifest = (overrides: Partial<AddOnManifest> = {}): AddOnManifest => ({
+const validManifest = (overrides: Partial<AddOnSdkManifest> = {}): AddOnSdkManifest => ({
   id: "addon.browser",
   name: "Resonant Browser",
   version: "0.1.0",
@@ -28,10 +28,9 @@ const validManifest = (overrides: Partial<AddOnManifest> = {}): AddOnManifest =>
     { capability: "archive-intake-write", granted: false, scope: "intake-only", revocationBehavior: "degrade" },
   ],
   provenance: {
-    tier: "curated-signed",
-    verificationState: "verified",
-    signed: true,
-    signer: "ResonantOS test catalog",
+    tier: "sideloaded-unverified",
+    verificationState: "unverified",
+    signed: false,
   },
   runtimeIsolation: {
     boundary: "host-mediated-service",
@@ -86,8 +85,9 @@ const validManifest = (overrides: Partial<AddOnManifest> = {}): AddOnManifest =>
   installHooks: {
     onInstall: "install-browser-engine",
   },
+  sdkVersion: "2.0.x",
   compatibility: {
-    shellVersion: "^0.1.0",
+    shellVersion: "^2.0.0-beta.1",
     platforms: ["macOS", "windows", "linux"],
   },
   ...overrides,
