@@ -303,6 +303,10 @@ export interface AddOnToolDefinition {
     artifactTypes: DelegationArtifactType[];
   };
   requiresHumanApproval?: boolean;
+  // CP-7.5 (ADR-050 native-tool tiers): an add-on tool may declare it covers a
+  // native tool, letting the ROS Harness rail flag the native tool as
+  // superseded by the installed add-on.
+  coversNativeTool?: NativeToolCapability;
 }
 
 export interface AddOnLocalServiceDefinition {
