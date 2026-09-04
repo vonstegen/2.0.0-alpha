@@ -10,7 +10,10 @@
     "./contracts": "./src/contracts.ts",
     "./validation": "./src/validation.ts",
     "./registry": "./src/registry.ts",
-    "./surface-routing": "./src/surface-routing.ts"
+    "./surface-routing": "./src/surface-routing.ts",
+    "./isolation": "./src/isolation.ts",
+    "./native-tools": "./src/native-tools.ts",
+    "./permission-diff": "./src/permission-diff.ts"
   },
   "files": [
     "src/"

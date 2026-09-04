@@ -31,3 +31,19 @@ export type { AddOnRegistryBuildInput, AddOnRegistryEntryOptions, AddOnRegistryS
 export { createAddOnSurfaceDockRoutes } from "./surface-routing";
 export type { AddOnSurfaceDockRoute } from "./surface-routing";
 export { assertValidAddOnManifest, validateAddOnManifest } from "./validation";
+export { buildWorkerKey, shouldRebindWorker, validateRuntimeIsolationForManifest } from "./isolation";
+export type { IsolationCheckError, IsolationCheckResult, WorkerKey } from "./isolation";
+export {
+  classifyAddOnToolName,
+  isAddOnToolNameAllowed,
+  NATIVE_TOOL_CAPABILITIES,
+  NATIVE_TOOL_RESERVED_LITERALS,
+} from "./native-tools";
+export type { NativeToolNameClassification, NativeToolNameKind } from "./native-tools";
+export { diffAddOnManifest } from "./permission-diff";
+export type {
+  AddOnPermissionDelta,
+  AddOnPermissionDeltaEntry,
+  AddOnPermissionDeltaKind,
+  AddOnPermissionDeltaSeverity,
+} from "./permission-diff";

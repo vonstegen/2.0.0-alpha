@@ -535,6 +535,12 @@ export interface AddOnManifest {
   id: string;
   name: string;
   version: string;
+  // CP-7.5: publisher is part of the add-on identity (id@publisher). Declared
+  // optional here (M1) so the isolation/permission-diff primitives compile
+  // against the pre-CP-7.5 base without touching every fixture; the CP-7.5
+  // hardening migration promotes it to required alongside the validator that
+  // enforces it (required-string loop + publisherPattern).
+  publisher?: string;
   author: string;
   category: AddOnCategory;
   description: string;
