@@ -1,0 +1,229 @@
+{
+  "id": "addon.augmentor-browser",
+  "name": "Augmentor Browser Panel",
+  "version": "0.1.0",
+  "author": "Manolo Remiddi",
+  "category": "agent",
+  "sdkVersion": "0.1.0",
+  "description": "Chromium side-panel chat and browser-operator interface ported from the augmentor-dsh-extension-plugin reference: panel chat, page veil, and status overlays over the host-mediated browser-control surface.",
+  "runtimeType": "ui-module",
+  "surfaces": [
+    {
+      "id": "augmentor-browser-rail",
+      "type": "rail",
+      "label": "Augmentor Panel",
+      "description": "Side-panel conversation surface for the browser-operator agent, ported from the Chrome side panel."
+    },
+    {
+      "id": "augmentor-browser-settings",
+      "type": "panel",
+      "label": "Augmentor Settings",
+      "description": "Connection status, model route, permission preset, and channel diagnostics (the Plugins-tab card equivalent)."
+    },
+    {
+      "id": "augmentor-browser-jobs",
+      "type": "background-task-monitor",
+      "label": "Augmentor Runs",
+      "description": "Live browser-action runs and veil status mirrored from the host agent surface."
+    }
+  ],
+  "requestedCapabilities": [
+    {
+      "capability": "chat-interface",
+      "granted": false,
+      "scope": "system",
+      "revocationBehavior": "hide-surface"
+    },
+    {
+      "capability": "browser-control",
+      "granted": false,
+      "scope": "system",
+      "revocationBehavior": "hard-stop"
+    },
+    {
+      "capability": "providers",
+      "granted": false,
+      "scope": "shared",
+      "revocationBehavior": "hard-stop"
+    },
+    {
+      "capability": "notifications",
+      "granted": false,
+      "scope": "shared",
+      "revocationBehavior": "degrade"
+    },
+    {
+      "capability": "archive-read",
+      "granted": false,
+      "scope": "shared",
+      "revocationBehavior": "degrade"
+    },
+    {
+      "capability": "archive-intake-write",
+      "granted": false,
+      "scope": "intake-only",
+      "revocationBehavior": "degrade"
+    }
+  ],
+  "provenance": {
+    "tier": "sideloaded-unverified",
+    "verificationState": "unverified",
+    "signed": false
+  },
+  "runtimeIsolation": {
+    "boundary": "shell-ui",
+    "supportsDegradedMode": true,
+    "requiresReviewedGrant": true
+  },
+  "grantPresets": [
+    {
+      "id": "augmentor-browser-recommended",
+      "label": "Recommended Augmentor browser panel",
+      "description": "Enable the Augmentor side panel with host-mediated browser control and scoped memory access.",
+      "grants": [
+        {
+          "capability": "chat-interface",
+          "granted": true,
+          "scope": "system",
+          "revocationBehavior": "hide-surface"
+        },
+        {
+          "capability": "browser-control",
+          "granted": true,
+          "scope": "system",
+          "revocationBehavior": "hard-stop"
+        },
+        {
+          "capability": "providers",
+          "granted": true,
+          "scope": "shared",
+          "revocationBehavior": "hard-stop"
+        },
+        {
+          "capability": "notifications",
+          "granted": true,
+          "scope": "shared",
+          "revocationBehavior": "degrade"
+        },
+        {
+          "capability": "archive-read",
+          "granted": true,
+          "scope": "shared",
+          "revocationBehavior": "degrade"
+        },
+        {
+          "capability": "archive-intake-write",
+          "granted": true,
+          "scope": "intake-only",
+          "revocationBehavior": "degrade"
+        }
+      ]
+    }
+  ],
+  "systemSlots": [
+    {
+      "id": "chat-interface",
+      "role": "alternative-provider",
+      "replaceable": true,
+      "requiredForFirstRun": false,
+      "recommended": false
+    }
+  ],
+  "providerRequirements": {
+    "sharedProfiles": [],
+    "supportsPrivateCredentials": true,
+    "preferredRuntimeKinds": ["cloud", "remote-user-owned", "local"],
+    "fallbackPolicyId": "core-default"
+  },
+  "archiveIntegration": {
+    "readScopes": ["active-memory/context"],
+    "intakeWriteScopes": ["Memory/INTAKE/augmentor-browser"],
+    "canRequestIngest": true,
+    "canWriteKnowledgePages": false
+  },
+  "workflowBoundaries": [
+    {
+      "id": "browser-operator-panel",
+      "label": "Browser-operator panel",
+      "jobToBeDone": "Give the human a side-panel conversation that can see and drive the active browser tab through host mediation.",
+      "userValue": "Chat, page context, and browser actions stay inside ResonantOS capability mediation instead of a full-power loopback client.",
+      "repeatability": "workflow-package",
+      "owner": "augmentor",
+      "nonGoals": [
+        "Bypass per-site browser permissions",
+        "Talk to host APIs without capability grants",
+        "Write trusted memory pages directly"
+      ]
+    }
+  ],
+  "skills": [
+    {
+      "id": "browser-operator-conversation",
+      "name": "Browser-operator conversation",
+      "description": "Keep panel chat grounded in the active tab, page context, and permission state.",
+      "documentPath": "docs/architecture/addon-skills/augmentor-browser/BROWSER_OPERATOR.md",
+      "invocation": "automatic",
+      "requiredCapabilities": ["chat-interface", "browser-control"],
+      "requiredTools": []
+    }
+  ],
+  "connectors": [
+    {
+      "id": "host-session-api",
+      "name": "Host session API",
+      "type": "app-connector",
+      "description": "Host-mediated session lifecycle (create/prompt/cancel/list/history/rename/selectModel) consumed by the panel; depends on the G1 session contract.",
+      "requiredCapabilities": ["chat-interface"],
+      "configScope": "none"
+    },
+    {
+      "id": "host-event-stream",
+      "name": "Host event stream",
+      "type": "app-connector",
+      "description": "Session event subscription with seq-based resync and answerable approvals; depends on the G2 event-stream contract.",
+      "requiredCapabilities": ["chat-interface"],
+      "configScope": "none"
+    },
+    {
+      "id": "browser-mediation",
+      "name": "Browser mediation",
+      "type": "app-connector",
+      "description": "Host-mediated browser executor replacing the native-messaging pipe and token-gated action WS.",
+      "requiredCapabilities": ["browser-control"],
+      "configScope": "none"
+    }
+  ],
+  "scripts": [
+    {
+      "id": "browser-channel-preflight",
+      "name": "Browser channel preflight",
+      "description": "Verify the host browser-control mediation and session API are reachable before a panel session starts.",
+      "commandRef": "augmentor_browser_channel_probe",
+      "runPolicy": "preflight",
+      "deterministic": true,
+      "requiresHumanApproval": false,
+      "requiredCapabilities": ["browser-control"],
+      "producesArtifacts": ["diagnostic-report"]
+    }
+  ],
+  "hooks": [
+    {
+      "id": "browser-channel-health",
+      "event": "health-check",
+      "handlerRef": "browser-channel-preflight",
+      "failurePolicy": "degrade",
+      "requiredCapabilities": ["browser-control"]
+    }
+  ],
+  "health": {
+    "strategy": "host-command-ready"
+  },
+  "installHooks": {
+    "onInstall": "register-augmentor-browser-panel",
+    "onEnable": "activate-augmentor-browser-surfaces"
+  },
+  "compatibility": {
+    "shellVersion": "^0.1.0",
+    "platforms": ["macOS", "linux", "windows"]
+  }
+}

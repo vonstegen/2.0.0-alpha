@@ -1,0 +1,536 @@
+{
+  "id": "addon.augmentor-agent",
+  "name": "Augmentor Agent",
+  "version": "0.1.0",
+  "author": "Manolo Remiddi",
+  "category": "agent",
+  "sdkVersion": "0.1.0",
+  "description": "Browser-operator agent add-on ported from the dsh-augmentor DSH plugin reference: host-mediated browser_* tools, Augmentor persona, session save/unsave lifecycle, and deterministic install/audit/smoke contracts replacing the cordis plugin, native-messaging pipe, and per-machine token bootstrap.",
+  "runtimeType": "agent-addon",
+  "surfaces": [
+    {
+      "id": "augmentor-agent-settings",
+      "type": "panel",
+      "label": "Augmentor Agent",
+      "description": "Connection status, channel diagnostics, retention policy, and read-only token state (the dsh-augmentor Plugins-tab card equivalent)."
+    },
+    {
+      "id": "augmentor-agent-runs",
+      "type": "background-task-monitor",
+      "label": "Augmentor Agent Runs",
+      "description": "Browser-action runs, housekeeping sweeps, and session lifecycle operations with explicit pause/cancel states."
+    }
+  ],
+  "requestedCapabilities": [
+    {
+      "capability": "browser-control",
+      "granted": false,
+      "scope": "system",
+      "revocationBehavior": "hard-stop"
+    },
+    {
+      "capability": "chat-interface",
+      "granted": false,
+      "scope": "shared",
+      "revocationBehavior": "degrade"
+    },
+    {
+      "capability": "providers",
+      "granted": false,
+      "scope": "shared",
+      "revocationBehavior": "degrade"
+    },
+    {
+      "capability": "agent-delegation",
+      "granted": false,
+      "scope": "workspace",
+      "revocationBehavior": "degrade"
+    },
+    {
+      "capability": "filesystem",
+      "granted": false,
+      "scope": "self",
+      "revocationBehavior": "hard-stop"
+    },
+    {
+      "capability": "network",
+      "granted": false,
+      "scope": "self",
+      "revocationBehavior": "hard-stop"
+    },
+    {
+      "capability": "notifications",
+      "granted": false,
+      "scope": "shared",
+      "revocationBehavior": "degrade"
+    },
+    {
+      "capability": "archive-read",
+      "granted": false,
+      "scope": "shared",
+      "revocationBehavior": "degrade"
+    },
+    {
+      "capability": "archive-intake-write",
+      "granted": false,
+      "scope": "intake-only",
+      "revocationBehavior": "degrade"
+    }
+  ],
+  "provenance": {
+    "tier": "sideloaded-unverified",
+    "verificationState": "unverified",
+    "signed": false
+  },
+  "runtimeIsolation": {
+    "boundary": "host-mediated-agent",
+    "supportsDegradedMode": true,
+    "requiresReviewedGrant": true
+  },
+  "grantPresets": [
+    {
+      "id": "augmentor-agent-recommended",
+      "label": "Recommended Augmentor agent",
+      "description": "Enable the Augmentor browser-operator agent with host-mediated browser tools, provider routing, and scoped memory access. Install-time filesystem/network and delegation grants stay explicit.",
+      "grants": [
+        {
+          "capability": "browser-control",
+          "granted": true,
+          "scope": "system",
+          "revocationBehavior": "hard-stop"
+        },
+        {
+          "capability": "chat-interface",
+          "granted": true,
+          "scope": "shared",
+          "revocationBehavior": "degrade"
+        },
+        {
+          "capability": "providers",
+          "granted": true,
+          "scope": "shared",
+          "revocationBehavior": "degrade"
+        },
+        {
+          "capability": "notifications",
+          "granted": true,
+          "scope": "shared",
+          "revocationBehavior": "degrade"
+        },
+        {
+          "capability": "archive-read",
+          "granted": true,
+          "scope": "shared",
+          "revocationBehavior": "degrade"
+        },
+        {
+          "capability": "archive-intake-write",
+          "granted": true,
+          "scope": "intake-only",
+          "revocationBehavior": "degrade"
+        }
+      ]
+    }
+  ],
+  "providerRequirements": {
+    "sharedProfiles": [],
+    "supportsPrivateCredentials": true,
+    "preferredRuntimeKinds": ["cloud", "remote-user-owned", "local"],
+    "fallbackPolicyId": "core-default"
+  },
+  "archiveIntegration": {
+    "readScopes": ["active-memory/context"],
+    "intakeWriteScopes": ["Memory/INTAKE/augmentor-agent"],
+    "canRequestIngest": true,
+    "canWriteKnowledgePages": false
+  },
+  "health": {
+    "strategy": "agent-heartbeat"
+  },
+  "tools": [
+    {
+      "name": "augmentor.browser_tabs_list",
+      "description": "List browser tabs visible to the mediated browser executor (dsh-augmentor browser_tabs_list equivalent).",
+      "requiredCapabilities": ["browser-control"],
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "audit": {
+        "logRequest": true,
+        "logResult": true,
+        "artifactTypes": ["log"]
+      },
+      "requiresHumanApproval": false
+    },
+    {
+      "name": "augmentor.browser_navigate",
+      "description": "Navigate the active work tab to a URL through host browser mediation (browser_navigate equivalent).",
+      "requiredCapabilities": ["browser-control"],
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "audit": {
+        "logRequest": true,
+        "logResult": true,
+        "artifactTypes": ["log"]
+      },
+      "requiresHumanApproval": false
+    },
+    {
+      "name": "augmentor.browser_snapshot",
+      "description": "Capture an accessibility snapshot of the active tab: title, URL, text, links (browser_snapshot equivalent).",
+      "requiredCapabilities": ["browser-control"],
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "audit": {
+        "logRequest": true,
+        "logResult": true,
+        "artifactTypes": ["markdown", "log"]
+      },
+      "requiresHumanApproval": false
+    },
+    {
+      "name": "augmentor.browser_click",
+      "description": "Click an element on the active tab (browser_click equivalent). Page mutation stays subject to per-site permissions and human-visible veil feedback.",
+      "requiredCapabilities": ["browser-control"],
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "audit": {
+        "logRequest": true,
+        "logResult": true,
+        "artifactTypes": ["log"]
+      },
+      "requiresHumanApproval": true
+    },
+    {
+      "name": "augmentor.browser_type",
+      "description": "Type into an element on the active tab (browser_type equivalent). Credential, payment, and public-submit targets remain human-only.",
+      "requiredCapabilities": ["browser-control"],
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "audit": {
+        "logRequest": true,
+        "logResult": true,
+        "artifactTypes": ["log"]
+      },
+      "requiresHumanApproval": true
+    },
+    {
+      "name": "augmentor.session_save",
+      "description": "Promote an Augmentor chat to a durable workspace and queue a reviewable archive intake record (dsh-augmentor Save equivalent).",
+      "requiredCapabilities": ["chat-interface", "archive-intake-write"],
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "audit": {
+        "logRequest": true,
+        "logResult": true,
+        "artifactTypes": ["archive-intake-bundle"]
+      },
+      "requiresHumanApproval": true
+    },
+    {
+      "name": "augmentor.session_unsave",
+      "description": "Detach a previously saved Augmentor chat from its workspace (dsh-augmentor Unsave equivalent).",
+      "requiredCapabilities": ["chat-interface"],
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "audit": {
+        "logRequest": true,
+        "logResult": true,
+        "artifactTypes": ["log"]
+      },
+      "requiresHumanApproval": false
+    },
+    {
+      "name": "augmentor.audit",
+      "description": "Executable audit of the Augmentor install: browser extension presence, host channel reachability, token provisioning state, persona registration, and session-API contract availability.",
+      "requiredCapabilities": ["filesystem"],
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "audit": {
+        "logRequest": true,
+        "logResult": true,
+        "artifactTypes": ["diagnostic-report", "log"]
+      },
+      "requiresHumanApproval": false
+    },
+    {
+      "name": "augmentor.install",
+      "description": "Provision the Augmentor browser-side assets and channel credentials into the approved install root after explicit user approval (install-native-host.sh equivalent).",
+      "requiredCapabilities": ["filesystem", "network"],
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "audit": {
+        "logRequest": true,
+        "logResult": true,
+        "artifactTypes": ["diagnostic-report", "log"]
+      },
+      "requiresHumanApproval": false
+    },
+    {
+      "name": "augmentor.chat",
+      "description": "Send a prompt to the Augmentor browser-operator agent and return the assistant-visible reply; supports streaming, cancellation, and per-session model selection.",
+      "requiredCapabilities": ["providers", "chat-interface"],
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "audit": {
+        "logRequest": true,
+        "logResult": true,
+        "artifactTypes": ["summary", "log", "citation-bundle"]
+      },
+      "requiresHumanApproval": false
+    }
+  ],
+  "delegation": {
+    "acceptsTasks": true,
+    "taskTypes": ["browser-automation", "research", "routine-work"],
+    "artifactReturnTypes": ["summary", "markdown", "log", "diagnostic-report"],
+    "defaultTargetRuntime": "addon-agent",
+    "requiresHumanApprovalBeforeExecution": true,
+    "notes": [
+      "Wallet, signing, credential, payment, and public-submit targets remain human-only and non-bypassable.",
+      "Per-site browser permissions gate every page mutation; read-only sites never receive click/type.",
+      "Artifacts return to review/intake instead of trusted memory."
+    ]
+  },
+  "workflowBoundaries": [
+    {
+      "id": "browser-operator-agent",
+      "label": "Browser-operator agent",
+      "jobToBeDone": "Let the human delegate browser operation to the Augmentor persona under ResonantOS capability mediation.",
+      "userValue": "The dsh-augmentor browser-tool set runs as a capability-gated agent add-on instead of a full-power loopback client with host-registry access.",
+      "repeatability": "workflow-package",
+      "owner": "addon-agent",
+      "nonGoals": [
+        "Register tools or routes on the host outside manifest contracts",
+        "Escalate beyond granted capabilities at runtime",
+        "Write trusted Living Archive pages directly",
+        "Retain full-power loopback API access as an inherited posture"
+      ]
+    }
+  ],
+  "skills": [
+    {
+      "id": "augmentor-browser-operation",
+      "name": "Augmentor browser operation",
+      "description": "Operate the browser through the five host-mediated browser tools with veil-visible actions and per-site permission checks.",
+      "documentPath": "docs/architecture/addon-skills/augmentor-agent/BROWSER_OPERATION.md",
+      "invocation": "agent-suggested",
+      "requiredCapabilities": ["browser-control", "chat-interface"],
+      "requiredTools": [
+        "augmentor.browser_tabs_list",
+        "augmentor.browser_navigate",
+        "augmentor.browser_snapshot",
+        "augmentor.browser_click",
+        "augmentor.browser_type"
+      ]
+    }
+  ],
+  "connectors": [
+    {
+      "id": "host-session-lifecycle",
+      "name": "Host session lifecycle",
+      "type": "app-connector",
+      "description": "Host-mediated session lifecycle (idempotent create/prompt/cancel/list/history/rename/selectModel) replacing direct workspaceRegistry/sessionPersistence injects; depends on the G1 session contract.",
+      "requiredCapabilities": ["chat-interface"],
+      "configScope": "none"
+    },
+    {
+      "id": "host-event-stream",
+      "name": "Host event stream",
+      "type": "app-connector",
+      "description": "Session event subscription with seq-based resync and answerable approvals replacing mux/host downlinks; depends on the G2 event-stream contract.",
+      "requiredCapabilities": ["chat-interface"],
+      "configScope": "none"
+    },
+    {
+      "id": "provider-fabric",
+      "name": "Provider fabric",
+      "type": "api",
+      "description": "Model catalog and per-session model selection through provider policy; session-scoped choices must not silently retune installation defaults.",
+      "requiredCapabilities": ["providers"],
+      "configScope": "host-vault"
+    },
+    {
+      "id": "living-archive-intake",
+      "name": "Living Archive intake",
+      "type": "app-connector",
+      "description": "Save/promotion path for chats and sweep reports through reviewed intake boundaries.",
+      "requiredCapabilities": ["archive-read", "archive-intake-write"],
+      "configScope": "none"
+    }
+  ],
+  "scripts": [
+    {
+      "id": "augmentor-install-preflight",
+      "name": "Augmentor install preflight",
+      "description": "Run the executable audit before enablement to verify extension, channel, token, and session-API contract state.",
+      "commandRef": "augmentor.audit",
+      "runPolicy": "preflight",
+      "deterministic": true,
+      "requiresHumanApproval": false,
+      "requiredCapabilities": ["filesystem"],
+      "producesArtifacts": ["diagnostic-report", "log", "verification-report"]
+    }
+  ],
+  "hooks": [
+    {
+      "id": "augmentor-health-audit",
+      "event": "health-check",
+      "handlerRef": "augmentor-install-preflight",
+      "failurePolicy": "degrade",
+      "requiredCapabilities": ["filesystem"]
+    }
+  ],
+  "installHooks": {
+    "onInstall": "register-augmentor-agent",
+    "onEnable": "verify-augmentor-channel"
+  },
+  "compatibility": {
+    "shellVersion": "^0.1.0",
+    "platforms": ["macOS", "linux", "windows"]
+  },
+  "agents": [
+    {
+      "id": "augmentor.agent.browser-operator",
+      "displayName": "Augmentor Browser Operator",
+      "trustTier": "addon",
+      "workspaceBehavior": "delegated"
+    }
+  ],
+  "install": {
+    "mode": "detect-existing-or-install",
+    "detectionTool": "augmentor.audit",
+    "installTool": "augmentor.install",
+    "requiredCapabilities": ["filesystem", "network"],
+    "requiresHumanApprovalBeforeInstall": true,
+    "preservesExistingUserConfig": true,
+    "credentialSetup": "user-guided",
+    "auditLogRequired": true,
+    "expectedArtifacts": ["diagnostic-report", "log"]
+  },
+  "audit": {
+    "tool": "augmentor.audit",
+    "checks": [
+      "browser extension presence and version",
+      "host browser-mediation channel reachability",
+      "channel credential provisioning and file permissions",
+      "Augmentor persona registration and display metadata",
+      "provider route availability",
+      "session-API and event-stream contract availability"
+    ],
+    "requiredCapabilities": ["filesystem"],
+    "remediationPolicy": "approval-gated",
+    "auditLogRequired": true
+  },
+  "memoryAccess": {
+    "archiveReadMode": "retrieval-with-citations",
+    "archiveWriteMode": "intake-only",
+    "citationRequired": true,
+    "directKnowledgeWriteAllowed": false
+  },
+  "agentRuntime": {
+    "invocationTool": "augmentor.chat",
+    "chatAuthorLabel": "Augmentor",
+    "displayNameSource": "runtime-profile",
+    "supportsStreaming": true,
+    "supportsCancellation": true,
+    "supportsModelSelection": true,
+    "outputFiltering": "assistant-reply-only",
+    "requiredCapabilities": ["providers", "chat-interface"],
+    "modelSelection": {
+      "source": "provider-profile",
+      "currentModelField": "currentModel",
+      "selectable": true,
+      "changeTool": "augmentor.chat",
+      "requiredCapabilities": ["providers"]
+    }
+  },
+  "smokeTests": [
+    {
+      "id": "augmentor-chat-smoke",
+      "tool": "augmentor.chat",
+      "input": {
+        "prompt": "Say exactly: AUGMENTOR_ONBOARDING_CHECK"
+      },
+      "expectedOutputPattern": "^AUGMENTOR_ONBOARDING_CHECK$",
+      "timeoutMs": 120000,
+      "requiredCapabilities": ["providers", "chat-interface"]
+    }
+  ],
+  "engineerSetup": {
+    "documentPath": "docs/architecture/addon-runbooks/augmentor-agent/ENGINEER_SETUP.md",
+    "objective": "Provision, configure, and verify the Augmentor browser-side assets and host channel through reviewed host commands, replacing the manual install-native-host.sh journey.",
+    "requiredCapabilities": ["filesystem", "network", "browser-control"],
+    "allowedHostCommands": [
+      "augmentor_audit",
+      "augmentor_install",
+      "augmentor_verify_channel",
+      "augmentor_provision_channel_token",
+      "augmentor_verify_browser_extension"
+    ],
+    "expectedInputs": [
+      "approved extension source",
+      "browser profile path",
+      "human approval for install and token provisioning"
+    ],
+    "expectedOutputs": [
+      "setup report",
+      "channel verification",
+      "smoke test artifact"
+    ],
+    "requiresHumanApprovalBeforeExecution": true,
+    "auditLogRequired": true
+  },
+  "augmentorSkills": [
+    {
+      "documentPath": "docs/architecture/addon-skills/augmentor-agent/AUGMENTOR_SKILL.md",
+      "objective": "Operate the user's browser through the Augmentor persona while preserving per-site permissions, human-only action boundaries, approval gates, and Living Archive intake policy.",
+      "requiredCapabilities": [
+        "browser-control",
+        "chat-interface",
+        "providers",
+        "agent-delegation",
+        "archive-read",
+        "archive-intake-write"
+      ],
+      "requiredTools": [
+        "augmentor.browser_tabs_list",
+        "augmentor.browser_navigate",
+        "augmentor.browser_snapshot",
+        "augmentor.browser_click",
+        "augmentor.browser_type",
+        "augmentor.session_save",
+        "augmentor.session_unsave",
+        "augmentor.audit",
+        "augmentor.chat"
+      ],
+      "workflowPhases": [
+        "confirm browser-control grant and per-site permission state",
+        "snapshot the active tab before planning actions",
+        "plan bounded steps with veil-visible feedback",
+        "request approval before click/type mutations",
+        "keep credential, payment, and public-submit targets human-only",
+        "offer Save to promote chats through archive intake",
+        "return reviewable artifacts and residual risks"
+      ],
+      "approvalGates": [
+        "Ask before any page mutation on a read-only or unreviewed site.",
+        "Ask before queueing chats or sweep reports into archive intake.",
+        "Ask before install, repair, or token reprovisioning.",
+        "Never bypass human-only wallet, credential, payment, or public-submit boundaries."
+      ],
+      "expectedInputs": [
+        "browser operation request",
+        "active tab or tab set in scope",
+        "human approval for mutations and intake writes"
+      ],
+      "expectedOutputs": [
+        "action transcript with per-step results",
+        "page snapshot artifacts",
+        "save/unsave outcome",
+        "approval needs and residual risks"
+      ],
+      "producesDelegationPackets": true,
+      "auditLogRequired": true
+    }
+  ]
+}
