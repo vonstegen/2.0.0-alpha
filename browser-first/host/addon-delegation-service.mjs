@@ -1,5 +1,7 @@
 import { existsSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { spawn } from "node:child_process";
@@ -8,7 +10,9 @@ import {
   buildProviderDraftHandoff,
   parseDraftPacketMarkdown,
 } from "./addon-draft-connectors.mjs";
+import { isInsidePath } from "./browser-first-host-utils.mjs";
 import { dashboardProxyUrl } from "./bridge-server.mjs";
+import { createDelegationIsolationAdapter } from "./delegation-isolation.mjs";
 import { ensureOpencodeServer, peekOpencodeServer } from "./opencode-client.mjs";
 import { createOpenCodeWebUrlHandler } from "./opencode-session-host-service.mjs";
 
@@ -182,11 +186,26 @@ export function createAddonDelegationService(dependencies) {
     readProviderSecrets = async () => ({}),
     repoRoot,
     safeFileSlug,
+    fs: isolationFs = fsPromises,
+    isolation: isolationDependency,
     spawnProcess = spawn,
     socketOpen,
     uniqueRuntimeId,
     userRoot,
   } = dependencies;
+  const isolation = isolationDependency?.resolve
+    ? isolationDependency
+    : createDelegationIsolationAdapter({
+      browserFirstRoot,
+      env: process.env,
+      fs: isolationFs,
+      platform,
+      repoRoot,
+      spawnProcess,
+      uniqueRuntimeId,
+      userRoot,
+      ...(isolationDependency ?? {}),
+    });
 
   function currentOpenCodeRuntime() {
     if (typeof opencodeRuntimeDiagnostics === "function") {
@@ -443,9 +462,9 @@ export function createAddonDelegationService(dependencies) {
 
   async function appendAddonGovernanceAuditEntry(entry) {
     const filePath = addonGovernanceAuditPath();
-    await mkdir(path.dirname(filePath), { recursive: true });
-    await appendFile(filePath, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-    await chmod(filePath, 0o600).catch(() => undefined);
+    await isolationFs.mkdir(path.dirname(filePath), { recursive: true });
+    await isolationFs.appendFile(filePath, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    await isolationFs.chmod(filePath, 0o600).catch(() => undefined);
   }
 
   function addonLocalCliExecutionEnabled(addon, payload = {}, settings = defaultAddonExecutionSettings()) {
@@ -478,6 +497,164 @@ export function createAddonDelegationService(dependencies) {
   function fieldFromMarkdown(content, field) {
     const match = new RegExp(`^- ${field}:\\s*(.+)$`, "mi").exec(content);
     return match ? match[1].trim() : "";
+  }
+
+  function isPlainObject(value) {
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  }
+
+  const addonIdPattern = /^[a-z0-9][a-z0-9._-]{0,119}$/i;
+  const addonCapabilityPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+  const userDataListKeys = Object.freeze(["addonId"]);
+  const userDataDeleteKeys = Object.freeze(["addonId", "bucket", "paths", "confirm"]);
+  const addonDelegationTargets = new Map([
+    ["addon.hermes", ["hermes"]],
+    ["addon.opencode", ["opencode"]],
+  ]);
+  const intakeNotAttributableReason = "No intake file on the bridge carries a structured add-on id; the browser-job and Living Archive source-intake writers do not record one, so nothing can be listed or deleted for this add-on.";
+  const uninstallAuditKeys = Object.freeze([
+    "actor",
+    "addonId",
+    "alsoDeleteUserDataOffered",
+    "at",
+    "clearedCapabilities",
+    "clearedPrivateProviderProfileIds",
+    "configDeleted",
+    "event",
+    "previousEnabled",
+    "previousInstalled",
+    "previousStatus",
+    "source",
+    "userDataRetained",
+  ]);
+  const installationStatuses = new Set([
+    "available",
+    "installed",
+    "enabled",
+    "disabled",
+    "degraded",
+    "update-available",
+    "incompatible",
+    "uninstalled",
+  ]);
+
+  function rejectUninstallAudit(reason) {
+    throw new Error(`Uninstall audit record rejected: ${reason}`);
+  }
+
+  function rejectRunningWork(reason) {
+    throw new Error(`Running-work query rejected: ${reason}`);
+  }
+
+  function rejectUserDataQuery(reason) {
+    throw new Error(`User-data query rejected: ${reason}`);
+  }
+
+  function rejectUserDataDelete(reason) {
+    throw new Error(`User-data delete rejected: ${reason}`);
+  }
+
+  function hasExactKeys(payload, allowedKeys) {
+    const keys = Object.keys(payload);
+    const allowed = new Set(allowedKeys);
+    if (keys.some((key) => !allowed.has(key))) return "unexpected-keys";
+    if (allowedKeys.some((key) => !Object.hasOwn(payload, key))) return "missing-keys";
+    return "";
+  }
+
+  function validateCanonicalIsoTimestamp(value) {
+    if (typeof value !== "string") return false;
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return false;
+    return parsed.toISOString() === value;
+  }
+
+  function validateUserDataListPayload(payload) {
+    if (!isPlainObject(payload)) rejectUserDataQuery("not-an-object");
+    const keyError = hasExactKeys(payload, userDataListKeys);
+    if (keyError) rejectUserDataQuery(keyError);
+    if (typeof payload.addonId !== "string" || !addonIdPattern.test(payload.addonId)) {
+      rejectUserDataQuery("addonId");
+    }
+    return { addonId: payload.addonId };
+  }
+
+  function hasParentPathSegment(value) {
+    return String(value).split(/[\\/]+/).includes("..");
+  }
+
+  function isAbsoluteRequestPath(value) {
+    return path.isAbsolute(value) || /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\/.test(value);
+  }
+
+  function validateUserDataDeletePayload(payload) {
+    if (!isPlainObject(payload)) rejectUserDataDelete("not-an-object");
+    const keyError = hasExactKeys(payload, userDataDeleteKeys);
+    if (keyError) rejectUserDataDelete(keyError);
+    if (typeof payload.addonId !== "string" || !addonIdPattern.test(payload.addonId)) {
+      rejectUserDataDelete("addonId");
+    }
+    if (!["delegation", "intake"].includes(payload.bucket)) rejectUserDataDelete("bucket");
+    if (
+      !Array.isArray(payload.paths) ||
+      payload.paths.length === 0 ||
+      payload.paths.length > 300 ||
+      payload.paths.some((entry) => (
+        typeof entry !== "string" ||
+        !entry ||
+        entry.length > 512 ||
+        isAbsoluteRequestPath(entry) ||
+        hasParentPathSegment(entry)
+      ))
+    ) {
+      rejectUserDataDelete("paths");
+    }
+    if (payload.confirm !== `delete:${payload.addonId}:${payload.bucket}`) rejectUserDataDelete("confirm");
+    return {
+      addonId: payload.addonId,
+      bucket: payload.bucket,
+      paths: [...new Set(payload.paths)],
+    };
+  }
+
+  function validateUninstallAuditRecord(payload) {
+    if (!isPlainObject(payload)) rejectUninstallAudit("not-an-object");
+    const keyError = hasExactKeys(payload, uninstallAuditKeys);
+    if (keyError) rejectUninstallAudit(keyError);
+    if (payload.event !== "addonUninstalled") rejectUninstallAudit("event");
+    if (typeof payload.addonId !== "string" || !addonIdPattern.test(payload.addonId)) {
+      rejectUninstallAudit("addonId");
+    }
+    if (!["bundled", "sideload"].includes(payload.source)) rejectUninstallAudit("source");
+    if (!installationStatuses.has(payload.previousStatus)) rejectUninstallAudit("previousStatus");
+    if (
+      typeof payload.previousInstalled !== "boolean" ||
+      typeof payload.previousEnabled !== "boolean" ||
+      typeof payload.configDeleted !== "boolean" ||
+      typeof payload.alsoDeleteUserDataOffered !== "boolean"
+    ) {
+      rejectUninstallAudit("booleans");
+    }
+    if (payload.userDataRetained !== true) rejectUninstallAudit("userDataRetained");
+    if (payload.actor !== "human") rejectUninstallAudit("actor");
+    if (
+      !Array.isArray(payload.clearedCapabilities) ||
+      payload.clearedCapabilities.length > 64 ||
+      payload.clearedCapabilities.some((capability) => (
+        typeof capability !== "string" || !addonCapabilityPattern.test(capability)
+      ))
+    ) {
+      rejectUninstallAudit("clearedCapabilities");
+    }
+    if (
+      !Number.isInteger(payload.clearedPrivateProviderProfileIds) ||
+      payload.clearedPrivateProviderProfileIds < 0 ||
+      payload.clearedPrivateProviderProfileIds > 10_000
+    ) {
+      rejectUninstallAudit("clearedPrivateProviderProfileIds");
+    }
+    if (!validateCanonicalIsoTimestamp(payload.at)) rejectUninstallAudit("at");
+    return Object.fromEntries(uninstallAuditKeys.map((key) => [key, payload[key]]));
   }
 
   function sectionFromMarkdown(content, heading) {
@@ -580,6 +757,323 @@ export function createAddonDelegationService(dependencies) {
     return { root: path.relative(userRoot(), delegationRoot()), delegations: delegations.slice(0, limit) };
   }
 
+  async function executeAddonUninstallAudit(payload) {
+    const record = validateUninstallAuditRecord(payload);
+    const recordedAt = new Date().toISOString();
+    await appendAddonGovernanceAuditEntry({
+      ...record,
+      recordedAt,
+      recordedVia: "bridge",
+    });
+    return { recorded: true, addonId: record.addonId, recordedAt };
+  }
+
+  function emptyUserDataDelegation(targets = []) {
+    return {
+      targets,
+      records: [],
+      artifacts: [],
+      truncated: false,
+      dropped: 0,
+    };
+  }
+
+  async function safeLstat(filePath) {
+    try {
+      return await isolationFs.lstat(filePath);
+    } catch {
+      return null;
+    }
+  }
+
+  async function safeRealpath(filePath) {
+    try {
+      return await isolationFs.realpath(filePath);
+    } catch {
+      return "";
+    }
+  }
+
+  async function userDataTrustedRoots() {
+    const browserRoot = browserFirstRoot();
+    const recordsRoot = delegationRoot();
+    const artifactsRoot = delegationArtifactRoot();
+    const result = {
+      base: "",
+      records: { root: recordsRoot, real: "", available: false, untrusted: false },
+      artifacts: { root: artifactsRoot, real: "", available: false, untrusted: false },
+      untrusted: false,
+    };
+    const baseDetails = await safeLstat(browserRoot);
+    if (!baseDetails) return result;
+    if (!baseDetails.isDirectory() || baseDetails.isSymbolicLink()) {
+      result.untrusted = true;
+      return result;
+    }
+    result.base = await safeRealpath(browserRoot);
+    if (!result.base) {
+      result.untrusted = true;
+      return result;
+    }
+    for (const bucket of ["records", "artifacts"]) {
+      const entry = result[bucket];
+      const details = await safeLstat(entry.root);
+      if (!details) continue;
+      if (!details.isDirectory() || details.isSymbolicLink()) {
+        entry.untrusted = true;
+        result.untrusted = true;
+        continue;
+      }
+      const real = await safeRealpath(entry.root);
+      if (!real || !isInsidePath(real, result.base)) {
+        entry.untrusted = true;
+        result.untrusted = true;
+        continue;
+      }
+      entry.real = real;
+      entry.available = true;
+    }
+    return result;
+  }
+
+  async function targetDirectoryState(root, target) {
+    const targetDir = path.join(root, target);
+    const details = await safeLstat(targetDir);
+    if (!details) return { target, targetDir, available: false, invalid: false };
+    if (!details.isDirectory() || details.isSymbolicLink()) {
+      return { target, targetDir, available: false, invalid: true };
+    }
+    return { target, targetDir, available: true, invalid: false };
+  }
+
+  function safeUserRelativePath(filePath) {
+    const relativePath = path.relative(userRoot(), filePath);
+    if (!relativePath || relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
+      return "";
+    }
+    return relativePath;
+  }
+
+  async function executeAddonUserDataListInternal(addonId) {
+    const targets = addonDelegationTargets.get(addonId) ?? [];
+    const delegation = emptyUserDataDelegation(targets);
+    const listed = new Map();
+    const invalidTargetDirs = [];
+    const trusted = await userDataTrustedRoots();
+
+    async function collect(kind, rootInfo, predicate) {
+      if (!rootInfo.available || rootInfo.untrusted) return;
+      for (const target of targets) {
+        const targetState = await targetDirectoryState(rootInfo.root, target);
+        if (targetState.invalid) {
+          invalidTargetDirs.push(targetState.targetDir);
+          continue;
+        }
+        if (!targetState.available) continue;
+        let files = [];
+        try {
+          files = await listFilesRecursive(targetState.targetDir, predicate, 300);
+        } catch {
+          files = [];
+        }
+        if (files.length >= 300) delegation.truncated = true;
+        for (const filePath of files) {
+          const relativePath = safeUserRelativePath(filePath);
+          if (!relativePath) {
+            delegation.dropped += 1;
+            continue;
+          }
+          if (kind === "records") {
+            const content = await isolationFs.readFile(filePath, "utf8").catch(() => "");
+            const status = (fieldFromMarkdown(content, "status") || "queued").toLowerCase();
+            const record = {
+              path: relativePath,
+              id: fieldFromMarkdown(content, "id") || path.basename(filePath, ".md"),
+              status,
+              running: status === "running",
+            };
+            delegation.records.push(record);
+            listed.set(relativePath, { ...record, kind, target });
+          } else {
+            const artifact = { path: relativePath };
+            delegation.artifacts.push(artifact);
+            listed.set(relativePath, { ...artifact, kind, target, running: false });
+          }
+        }
+      }
+    }
+
+    await collect("records", trusted.records, (filePath) => filePath.endsWith(".md"));
+    await collect("artifacts", trusted.artifacts, () => true);
+
+    return {
+      addonId,
+      delegation,
+      intake: {
+        attributable: false,
+        reason: intakeNotAttributableReason,
+        entries: [],
+      },
+      listed,
+      invalidTargetDirs,
+      trusted,
+    };
+  }
+
+  async function executeAddonUserDataList(payload) {
+    const { addonId } = validateUserDataListPayload(payload);
+    const { delegation, intake } = await executeAddonUserDataListInternal(addonId);
+    return { addonId, delegation, intake };
+  }
+
+  function refusalReasonCounts(refused) {
+    return refused.reduce((counts, entry) => {
+      counts[entry.reason] = (counts[entry.reason] ?? 0) + 1;
+      return counts;
+    }, {});
+  }
+
+  async function auditAddonUserDataDelete({ addonId, bucket, requested, deleted, refused }) {
+    try {
+      await appendAddonGovernanceAuditEntry({
+        at: new Date().toISOString(),
+        event: "addonUserDataDeleted",
+        addonId,
+        bucket,
+        requested,
+        deleted: deleted.length,
+        refused: refused.length,
+        refusalReasons: refusalReasonCounts(refused),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function pathInsideAnyTarget(absPath, targets, rootForTarget) {
+    return targets.some((target) => isInsidePath(absPath, rootForTarget(target)));
+  }
+
+  async function stoppedAfterUserDataDelete(addonId) {
+    const listing = await executeAddonUserDataListInternal(addonId);
+    return !listing.delegation.records.some((record) => record.running);
+  }
+
+  async function executeAddonUserDataDelete(payload) {
+    const { addonId, bucket, paths } = validateUserDataDeletePayload(payload);
+    const deleted = [];
+    const refused = [];
+
+    if (bucket === "intake") {
+      refused.push(...paths.map((entryPath) => ({ path: entryPath, reason: "intake-not-attributable" })));
+      const stopped = await stoppedAfterUserDataDelete(addonId);
+      const auditRecorded = await auditAddonUserDataDelete({ addonId, bucket, requested: paths.length, deleted, refused });
+      return { addonId, bucket, deleted, refused, stopped, auditRecorded };
+    }
+
+    const listing = await executeAddonUserDataListInternal(addonId);
+    const targets = listing.delegation.targets;
+    if (listing.trusted.untrusted) {
+      refused.push(...paths.map((entryPath) => ({ path: entryPath, reason: "roots-untrusted" })));
+      const stopped = await stoppedAfterUserDataDelete(addonId);
+      const auditRecorded = await auditAddonUserDataDelete({ addonId, bucket, requested: paths.length, deleted, refused });
+      return { addonId, bucket, deleted, refused, stopped, auditRecorded };
+    }
+
+    for (const relativePath of paths) {
+      const absPath = path.resolve(userRoot(), relativePath);
+      if (listing.invalidTargetDirs.some((targetDir) => isInsidePath(absPath, targetDir))) {
+        refused.push({ path: relativePath, reason: "outside-root" });
+        continue;
+      }
+      const listed = listing.listed.get(relativePath);
+      if (!listed) {
+        refused.push({ path: relativePath, reason: "not-listed" });
+        continue;
+      }
+      if (listed.running) {
+        refused.push({ path: relativePath, reason: "running" });
+        continue;
+      }
+      if (!pathInsideAnyTarget(absPath, targets, (target) => path.join(delegationRoot(), target)) &&
+        !pathInsideAnyTarget(absPath, targets, (target) => path.join(delegationArtifactRoot(), target))) {
+        refused.push({ path: relativePath, reason: "outside-root" });
+        continue;
+      }
+      const details = await safeLstat(absPath);
+      if (!details || !details.isFile() || details.isSymbolicLink()) {
+        refused.push({ path: relativePath, reason: "not-a-file" });
+        continue;
+      }
+      const realPath = await safeRealpath(absPath);
+      if (!realPath || (
+        (!listing.trusted.records.real || !isInsidePath(realPath, listing.trusted.records.real)) &&
+        (!listing.trusted.artifacts.real || !isInsidePath(realPath, listing.trusted.artifacts.real))
+      )) {
+        refused.push({ path: relativePath, reason: "outside-root" });
+        continue;
+      }
+      try {
+        await isolationFs.rm(realPath, { force: false });
+        deleted.push(relativePath);
+      } catch {
+        refused.push({ path: relativePath, reason: "delete-failed" });
+      }
+    }
+
+    const stopped = await stoppedAfterUserDataDelete(addonId);
+    const auditRecorded = await auditAddonUserDataDelete({ addonId, bucket, requested: paths.length, deleted, refused });
+    return { addonId, bucket, deleted, refused, stopped, auditRecorded };
+  }
+
+  async function executeAddonRunningWork(payload) {
+    if (!isPlainObject(payload)) rejectRunningWork("not-an-object");
+    const keyError = hasExactKeys(payload, ["addonId"]);
+    if (keyError) rejectRunningWork(keyError);
+    if (typeof payload.addonId !== "string" || !addonIdPattern.test(payload.addonId)) {
+      rejectRunningWork("addonId");
+    }
+
+    const targets = addonDelegationTargets.get(payload.addonId) ?? [];
+    const running = [];
+    let queuedCount = 0;
+
+    for (const target of targets) {
+      const root = path.join(delegationRoot(), target);
+      const files = await listFilesRecursive(root, (filePath) => filePath.endsWith(".md"), 300);
+      for (const filePath of files) {
+        const [details, content] = await Promise.all([
+          stat(filePath).catch(() => null),
+          readFile(filePath, "utf8").catch(() => ""),
+        ]);
+        const status = (fieldFromMarkdown(content, "status") || "queued").toLowerCase();
+        if (status === "queued") {
+          queuedCount += 1;
+        }
+        if (status === "running") {
+          running.push({
+            id: fieldFromMarkdown(content, "id") || path.basename(filePath, ".md"),
+            target,
+            updatedAt: details?.mtime?.toISOString?.() ?? "",
+          });
+        }
+      }
+    }
+
+    const stopped = running.length === 0;
+    return {
+      addonId: payload.addonId,
+      targets,
+      running,
+      queuedCount,
+      stopped,
+      detail: stopped
+        ? "No running delegations for this add-on on the bridge."
+        : `${running.length} running delegation(s) for this add-on; cancel them or wait for them to finish before uninstalling.`,
+    };
+  }
+
   async function executeHermesStatus(payload = {}) {
     const executionSettings = await readAddonExecutionSettings();
     const profileHome = hermesHome(payload.profileHome);
@@ -642,6 +1136,250 @@ export function createAddonDelegationService(dependencies) {
     } catch (statusError) {
       const statusMessage = statusError instanceof Error ? statusError.message : String(statusError);
       throw new Error(`Delegation failed, and failed-status recovery also failed: ${message}; recovery: ${statusMessage}`);
+    }
+  }
+
+  function errorMessage(error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  function withDelegationRunAudit(error, audit) {
+    const wrapped = error instanceof Error ? error : new Error(String(error));
+    wrapped.delegationRunAudit = audit;
+    return wrapped;
+  }
+
+  function emptyChangeAudit() {
+    return {
+      added: 0,
+      modified: 0,
+      removed: 0,
+      truncated: false,
+      sample: { added: [], modified: [], removed: [] },
+    };
+  }
+
+  function auditChangeCounts(changeAudit) {
+    return changeAudit
+      ? {
+        added: changeAudit.added,
+        modified: changeAudit.modified,
+        removed: changeAudit.removed,
+        truncated: Boolean(changeAudit.truncated),
+      }
+      : null;
+  }
+
+  function auditDenialCount(publicIsolation) {
+    return publicIsolation?.denials ? publicIsolation.denials.count : null;
+  }
+
+  function publicIsolationFromPrepared(prepared, denials = null, denialCaptureError = "") {
+    return {
+      mode: prepared.mode,
+      reason: prepared.reason,
+      writableRootCount: prepared.writableRootCount,
+      readDenyRootCount: prepared.readDenyRootCount,
+      denials,
+      ...(denialCaptureError ? { denialCaptureError } : {}),
+    };
+  }
+
+  function failedIsolation(mode, reason) {
+    return {
+      mode,
+      reason,
+      writableRootCount: 0,
+      readDenyRootCount: 0,
+      denials: null,
+    };
+  }
+
+  async function appendDelegationExecutionAudit(addonId, taskId, outcome, runAudit) {
+    if (!runAudit?.isolation) return;
+    const publicIsolation = runAudit.isolation;
+    await appendAddonGovernanceAuditEntry({
+      at: new Date().toISOString(),
+      event: "delegationExecuted",
+      addonId,
+      taskId,
+      isolation: {
+        mode: publicIsolation.mode,
+        reason: publicIsolation.reason,
+        denials: auditDenialCount(publicIsolation),
+      },
+      changeAudit: auditChangeCounts(runAudit.changeAudit),
+      outcome,
+    });
+  }
+
+  function isolationResultLines(result) {
+    const isolationInfo = result?.isolation;
+    const changeAudit = result?.changeAudit;
+    if (!isolationInfo) return [];
+    const isolationLine = isolationInfo.mode === "sandbox-exec"
+      ? `Isolation: sandbox-exec (writes confined to ${isolationInfo.writableRootCount} roots; ${isolationInfo.readDenyRootCount} protected paths unreadable)`
+      : `Isolation: contract-only (${isolationInfo.reason}) — no OS confinement on this platform`;
+    const changeAuditLine = changeAudit
+      ? `Workspace changes: +${changeAudit.added} ~${changeAudit.modified} -${changeAudit.removed}`
+      : `Workspace changes: unavailable (${result.changeAuditError || "change audit unavailable"})`;
+    return [
+      isolationLine,
+      changeAuditLine,
+      "",
+    ];
+  }
+
+  async function prepareDelegationIsolation(addonId, context) {
+    let resolved;
+    try {
+      resolved = await isolation.resolve();
+    } catch (error) {
+      const message = errorMessage(error);
+      const mode = message.startsWith("Unknown RESONANTOS_DELEGATION_ISOLATION")
+        ? "unresolved"
+        : "sandbox-exec";
+      throw withDelegationRunAudit(error, {
+        isolation: failedIsolation(mode, message),
+        changeAudit: emptyChangeAudit(),
+        changeAuditError: "",
+      });
+    }
+    if (resolved.mode !== "sandbox-exec") {
+      return {
+        mode: resolved.mode,
+        reason: resolved.reason,
+        sandboxExecPath: isolation.sandboxExecPath ?? "/usr/bin/sandbox-exec",
+        profilePath: "",
+        writableRootCount: 0,
+        readDenyRootCount: 0,
+      };
+    }
+    let profilePath = "";
+    try {
+      const readDeny = isolation.readDenyRootsFor({
+        env: context.env,
+        repoRoot,
+        userRoot,
+      });
+      const readDenyRoots = await isolation.realpathExisting(readDeny.roots);
+      const readDenyFiles = await isolation.realpathExisting(readDeny.files);
+      if (addonId === "hermes") {
+        // Lexical pre-check before any mkdir, so a rejected payload never creates a directory inside a protected path.
+        isolation.assertBoundedWritableRoot(path.resolve(String(context.profileHome ?? "")), {
+          home: path.resolve(String(context.env?.HOME ?? os.homedir())),
+          // Inside-or-containing forbidden: secret stores, and the ResonantOS state tree a delegation could use to
+          // rewrite its own audit log or execution gates. Containing forbidden: the repository and the user root.
+          protectedPaths: [
+            ...readDeny.roots,
+            ...readDeny.files,
+            path.join(userRoot(), "BrowserFirst"),
+            path.join(os.homedir(), "ResonantOS_User", "BrowserFirst"),
+          ].filter(Boolean).map((candidate) => path.resolve(String(candidate))),
+          ancestorOnlyPaths: [repoRoot, userRoot(), path.join(os.homedir(), "ResonantOS_User")]
+            .filter(Boolean).map((candidate) => path.resolve(String(candidate))),
+        });
+      }
+      const writableRoots = [];
+      let realProfileHome = "";
+      for (const candidate of isolation.writableRootsFor(addonId, context)) {
+        const realWritableRoot = await isolation.ensureRealpath(candidate);
+        writableRoots.push(realWritableRoot);
+        if (addonId === "hermes" && path.resolve(candidate) === path.resolve(context.profileHome)) {
+          realProfileHome = realWritableRoot;
+        }
+      }
+      if (addonId === "hermes") {
+        const [realHome] = await isolation.realpathExisting([context.env?.HOME ?? os.homedir()]);
+        if (!realHome) {
+          throw new Error("Hermes home could not be resolved for writable root boundary.");
+        }
+        const protectedPaths = [
+          ...readDenyRoots,
+          ...readDenyFiles,
+          ...await isolation.realpathExisting([
+            path.join(userRoot(), "BrowserFirst"),
+            path.join(os.homedir(), "ResonantOS_User", "BrowserFirst"),
+          ]),
+        ];
+        isolation.assertBoundedWritableRoot(realProfileHome || context.profileHome, {
+          home: realHome,
+          protectedPaths,
+          ancestorOnlyPaths: await isolation.realpathExisting([repoRoot, userRoot(), path.join(os.homedir(), "ResonantOS_User")]),
+        });
+      }
+      const profileText = isolation.buildSandboxProfile({
+        writableRoots,
+        readDenyRoots,
+        readDenyFiles,
+      });
+      profilePath = await isolation.writeProfile(profileText);
+      return {
+        mode: resolved.mode,
+        reason: resolved.reason,
+        sandboxExecPath: isolation.sandboxExecPath ?? "/usr/bin/sandbox-exec",
+        profilePath,
+        writableRootCount: writableRoots.length,
+        readDenyRootCount: readDenyRoots.length + readDenyFiles.length,
+      };
+    } catch (error) {
+      if (profilePath) await isolation.removeProfile(profilePath);
+      const message = `Delegation isolation could not be applied: ${errorMessage(error)}`;
+      throw withDelegationRunAudit(new Error(message), {
+        isolation: failedIsolation(resolved.mode, resolved.reason),
+        changeAudit: emptyChangeAudit(),
+        changeAuditError: "",
+      });
+    }
+  }
+
+  async function snapshotChangeRoots(roots) {
+    const snapshots = [];
+    const errors = [];
+    for (const root of roots) {
+      try {
+        snapshots.push({ root, snapshot: await isolation.snapshotTree(root) });
+      } catch (error) {
+        errors.push(errorMessage(error));
+      }
+    }
+    return { snapshots, error: errors.join("; ") };
+  }
+
+  function aggregateChangeAudit(before, after) {
+    if (before.error || after.error) {
+      return {
+        changeAudit: null,
+        changeAuditError: [before.error, after.error].filter(Boolean).join("; "),
+      };
+    }
+    let added = 0;
+    let modified = 0;
+    let removed = 0;
+    let truncated = false;
+    const sample = { added: [], modified: [], removed: [] };
+    for (const beforeEntry of before.snapshots) {
+      const afterEntry = after.snapshots.find((candidate) => candidate.root === beforeEntry.root);
+      if (!afterEntry) continue;
+      const diff = isolation.diffTrees(beforeEntry.snapshot, afterEntry.snapshot);
+      added += diff.added;
+      modified += diff.modified;
+      removed += diff.removed;
+      truncated = truncated || diff.truncated;
+      for (const bucket of ["added", "modified", "removed"]) {
+        sample[bucket].push(...diff.sample[bucket].slice(0, 100 - sample[bucket].length));
+      }
+    }
+    return { changeAudit: { added, modified, removed, truncated, sample }, changeAuditError: "" };
+  }
+
+  async function captureSandboxDenials(prepared, startedAt, processNames) {
+    if (prepared.mode !== "sandbox-exec") return { denials: null, denialCaptureError: "" };
+    try {
+      const denials = await isolation.readSandboxDenials({ startedAt, processNames });
+      return { denials: denials ?? null, denialCaptureError: "" };
+    } catch (error) {
+      return { denials: null, denialCaptureError: errorMessage(error) };
     }
   }
 
@@ -903,7 +1641,13 @@ except BaseException as exc:
     const timeout = Math.min(900_000, Math.max(30_000, Number(options.timeout ?? 300_000)));
     const adapterPath = options.adapterPath;
     return new Promise((resolve, reject) => {
-      const child = spawnProcess(runtime.pythonPath, [adapterPath, promptPath, outputPath], {
+      const innerArgs = [adapterPath, promptPath, outputPath];
+      const wrapped = isolation.wrapCommandForIsolation({
+        ...(options.isolation ?? { mode: "contract-only" }),
+        command: runtime.pythonPath,
+        args: innerArgs,
+      });
+      const child = spawnProcess(wrapped.command, wrapped.args, {
         cwd: options.cwd,
         env: options.env,
         shell: false,
@@ -965,43 +1709,94 @@ except BaseException as exc:
     const promptPath = path.join(tempDir, "resonantos-hermes-task.md");
     const adapterPath = path.join(tempDir, "resonantos_hermes_adapter.py");
     const outputPath = path.join(tempDir, "result.json");
+    let preparedIsolation = null;
     try {
       await writeFile(promptPath, prompt, { mode: 0o600 });
       await writeFile(adapterPath, hermesPythonAdapterScript(), { mode: 0o600 });
       await chmod(promptPath, 0o600).catch(() => undefined);
       await chmod(adapterPath, 0o600).catch(() => undefined);
-      await execHermesPythonAdapter(runtime, promptPath, outputPath, {
-        adapterPath,
-        cwd: repoRoot,
-        env: {
-          ...scopedHermesEnv({ provider, model, profileHome, secrets }),
-          ...(runtimeProvider.provider ? { HERMES_INFERENCE_PROVIDER: runtimeProvider.provider } : {}),
-          ...(runtimeProvider.baseUrl ? {
-            OPENAI_BASE_URL: runtimeProvider.baseUrl,
-            RESONANTOS_HERMES_BASE_URL: runtimeProvider.baseUrl,
-          } : {}),
-          ...(runtimeProvider.apiKey ? {
-            OPENAI_API_KEY: runtimeProvider.apiKey,
-            RESONANTOS_HERMES_API_KEY: runtimeProvider.apiKey,
-          } : {}),
-          ...(runtimeProvider.apiMode ? { RESONANTOS_HERMES_API_MODE: runtimeProvider.apiMode } : {}),
-          RESONANTOS_HERMES_AGENT_ROOT: runtime.agentRoot,
-          RESONANTOS_HERMES_MAX_TURNS: String(Math.min(90, Math.max(1, Number(payload.maxTurns ?? 20)))),
-        },
-        timeout: Math.min(900_000, Math.max(30_000, Number(payload.timeoutMs ?? 300_000))),
+      const env = {
+        ...scopedHermesEnv({ provider, model, profileHome, secrets }),
+        ...(runtimeProvider.provider ? { HERMES_INFERENCE_PROVIDER: runtimeProvider.provider } : {}),
+        ...(runtimeProvider.baseUrl ? {
+          OPENAI_BASE_URL: runtimeProvider.baseUrl,
+          RESONANTOS_HERMES_BASE_URL: runtimeProvider.baseUrl,
+        } : {}),
+        ...(runtimeProvider.apiKey ? {
+          OPENAI_API_KEY: runtimeProvider.apiKey,
+          RESONANTOS_HERMES_API_KEY: runtimeProvider.apiKey,
+        } : {}),
+        ...(runtimeProvider.apiMode ? { RESONANTOS_HERMES_API_MODE: runtimeProvider.apiMode } : {}),
+        PYTHONDONTWRITEBYTECODE: "1",
+        RESONANTOS_HERMES_AGENT_ROOT: runtime.agentRoot,
+        RESONANTOS_HERMES_MAX_TURNS: String(Math.min(90, Math.max(1, Number(payload.maxTurns ?? 20)))),
+      };
+      preparedIsolation = await prepareDelegationIsolation("hermes", {
+        env,
+        profileHome,
+        tempDir,
+        tmpdir: os.tmpdir(),
       });
+      const beforeSnapshots = await snapshotChangeRoots([profileHome, tempDir]);
+      const startedAt = new Date();
+      let executionError = null;
+      try {
+        await execHermesPythonAdapter(runtime, promptPath, outputPath, {
+          adapterPath,
+          cwd: repoRoot,
+          env,
+          isolation: preparedIsolation,
+          timeout: Math.min(900_000, Math.max(30_000, Number(payload.timeoutMs ?? 300_000))),
+        });
+      } catch (error) {
+        executionError = error;
+      }
+      const afterSnapshots = await snapshotChangeRoots([profileHome, tempDir]);
+      const { changeAudit, changeAuditError } = aggregateChangeAudit(beforeSnapshots, afterSnapshots);
+      const denialCapture = await captureSandboxDenials(preparedIsolation, startedAt, [
+        path.basename(runtime.pythonPath),
+        "sh",
+        "bash",
+        "zsh",
+        "python",
+        "python3",
+      ]);
+      const publicIsolation = publicIsolationFromPrepared(
+        preparedIsolation,
+        denialCapture.denials,
+        denialCapture.denialCaptureError,
+      );
+      const runAudit = { isolation: publicIsolation, changeAudit, changeAuditError };
+      if (executionError) {
+        throw withDelegationRunAudit(executionError, runAudit);
+      }
       const rawResult = await readFile(outputPath, "utf8");
       const parsed = JSON.parse(rawResult);
       if (!parsed.ok) {
-        throw new Error(redactCliText(parsed.error || "Hermes local runtime failed."));
+        throw withDelegationRunAudit(
+          new Error(redactCliText(parsed.error || "Hermes local runtime failed.")),
+          runAudit,
+        );
       }
-      return {
-        ...parseHermesCliResult(parsed.finalResponse, repoRoot),
-        adapter: "hermes-cli",
-        model,
-        provider,
-      };
+      try {
+        return {
+          ...parseHermesCliResult(parsed.finalResponse, repoRoot),
+          adapter: "hermes-cli",
+          changeAudit,
+          ...(changeAuditError ? { changeAuditError } : {}),
+          isolation: publicIsolation,
+          model,
+          provider,
+        };
+      } catch (error) {
+        throw withDelegationRunAudit(error, runAudit);
+      }
+    } catch (error) {
+      throw error;
     } finally {
+      if (preparedIsolation?.profilePath) {
+        await isolation.removeProfile(preparedIsolation.profilePath);
+      }
       await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
@@ -1022,6 +1817,7 @@ except BaseException as exc:
       result.provider ? `- provider: ${result.provider}` : "",
       result.model ? `- model: ${result.model}` : "",
       "- boundary: Reviewable artifact only. External sends and trusted memory writes remain blocked.",
+      ...isolationResultLines(result),
       "",
       "## Final Summary",
       result.finalSummary,
@@ -1108,6 +1904,12 @@ except BaseException as exc:
     } catch (error) {
       const failedAt = new Date().toISOString();
       const failureReason = error instanceof Error ? error.message : String(error);
+      await appendDelegationExecutionAudit(
+        "hermes",
+        fieldFromMarkdown(packet, "id") || path.basename(taskPath, ".md"),
+        "failed",
+        error?.delegationRunAudit,
+      );
       if (adapter !== "deterministic" && isHermesProviderCredentialError(failureReason)) {
         const credentialState = hermesProviderCredentialState(payload, await readProviderSecrets());
         const blockedReason = hermesProviderCredentialBlockedReason(credentialState);
@@ -1130,11 +1932,20 @@ except BaseException as exc:
       return {
         ...delegationSummaryFromMarkdown(taskPath, updated, await stat(taskPath)),
         failureReason,
+        ...(error?.delegationRunAudit?.isolation ? { isolation: error.delegationRunAudit.isolation } : {}),
+        ...(error?.delegationRunAudit?.changeAudit ? { changeAudit: error.delegationRunAudit.changeAudit } : {}),
+        ...(error?.delegationRunAudit?.changeAuditError ? { changeAuditError: error.delegationRunAudit.changeAuditError } : {}),
         status: "failed",
       };
     }
     try {
       const artifactPath = await writeHermesResultArtifact(taskPath, packet, result);
+      await appendDelegationExecutionAudit(
+        "hermes",
+        fieldFromMarkdown(packet, "id") || path.basename(taskPath, ".md"),
+        "completed",
+        result,
+      );
       let updated = await writeDelegationStatus(taskPath, "completed", {
         completedAt: new Date().toISOString(),
         resultArtifactPath: path.relative(userRoot(), artifactPath),
@@ -1148,9 +1959,20 @@ except BaseException as exc:
           path: path.relative(userRoot(), artifactPath),
           ...result,
         },
+        ...(result.isolation ? { isolation: result.isolation } : {}),
+        ...(result.changeAudit ? { changeAudit: result.changeAudit } : {}),
+        ...(result.changeAuditError ? { changeAuditError: result.changeAuditError } : {}),
         status: "completed",
       };
     } catch (error) {
+      if (result?.isolation) {
+        await appendDelegationExecutionAudit(
+          "hermes",
+          fieldFromMarkdown(packet, "id") || path.basename(taskPath, ".md"),
+          "failed",
+          result,
+        );
+      }
       return failDelegationAfterRunning(taskPath, error);
     }
   }
@@ -1410,7 +2232,12 @@ except BaseException as exc:
         reject(new Error("OpenCode on Windows requires a pinned direct .exe executable."));
         return;
       }
-      const child = spawnProcess(command, args, {
+      const wrapped = isolation.wrapCommandForIsolation({
+        ...(options.isolation ?? { mode: "contract-only" }),
+        command,
+        args,
+      });
+      const child = spawnProcess(wrapped.command, wrapped.args, {
         cwd: options.cwd,
         env: options.env,
         shell: false,
@@ -1461,9 +2288,28 @@ except BaseException as exc:
     await mkdir(tempRoot, { recursive: true });
     const tempDir = await mkdtemp(path.join(tempRoot, "prompt-"));
     const promptPath = path.join(tempDir, "resonantos-opencode-task.md");
+    let preparedIsolation = null;
     try {
       await writeFile(promptPath, prompt, { mode: 0o600 });
       await chmod(promptPath, 0o600).catch(() => undefined);
+      const env = scopedOpenCodeEnv(model, secrets);
+      const resolvedWorkspacePath = await isolationFs.realpath(workspacePath);
+      const realRepoRoot = await isolationFs.realpath(repoRoot);
+      if (resolvedWorkspacePath !== realRepoRoot && !resolvedWorkspacePath.startsWith(`${realRepoRoot}${path.sep}`)) {
+        const message = "Delegation isolation could not be applied: OpenCode workspace resolves outside the repository.";
+        throw withDelegationRunAudit(new Error(message), {
+          isolation: failedIsolation("sandbox-exec", message),
+          changeAudit: emptyChangeAudit(),
+          changeAuditError: "",
+        });
+      }
+      preparedIsolation = await prepareDelegationIsolation("opencode", {
+        env,
+        promptTempDir: tempDir,
+        tmpdir: os.tmpdir(),
+        workspacePath: resolvedWorkspacePath,
+      });
+      const beforeSnapshots = await snapshotChangeRoots([resolvedWorkspacePath]);
       const args = [
         "run",
         "Read the attached ResonantOS OpenCode task packet and return the requested artifact.",
@@ -1476,16 +2322,53 @@ except BaseException as exc:
         "--format",
         "json",
       ];
-      const output = await execOpenCodeCli(command, args, {
-        cwd: workspacePath,
-        env: scopedOpenCodeEnv(model, secrets),
-        timeout: Math.min(900_000, Math.max(30_000, Number(payload.timeoutMs ?? 300_000))),
-      });
-      return {
-        ...parseOpenCodeCliResult(output, workspacePath),
-        model,
-      };
+      const startedAt = new Date();
+      let output = "";
+      let executionError = null;
+      try {
+        output = await execOpenCodeCli(command, args, {
+          cwd: workspacePath,
+          env,
+          isolation: preparedIsolation,
+          timeout: Math.min(900_000, Math.max(30_000, Number(payload.timeoutMs ?? 300_000))),
+        });
+      } catch (error) {
+        executionError = error;
+      }
+      const afterSnapshots = await snapshotChangeRoots([resolvedWorkspacePath]);
+      const { changeAudit, changeAuditError } = aggregateChangeAudit(beforeSnapshots, afterSnapshots);
+      const denialCapture = await captureSandboxDenials(preparedIsolation, startedAt, [
+        path.basename(command),
+        "sh",
+        "bash",
+        "zsh",
+        "bun",
+        "node",
+      ]);
+      const publicIsolation = publicIsolationFromPrepared(
+        preparedIsolation,
+        denialCapture.denials,
+        denialCapture.denialCaptureError,
+      );
+      const runAudit = { isolation: publicIsolation, changeAudit, changeAuditError };
+      if (executionError) {
+        throw withDelegationRunAudit(executionError, runAudit);
+      }
+      try {
+        return {
+          ...parseOpenCodeCliResult(output, workspacePath),
+          changeAudit,
+          ...(changeAuditError ? { changeAuditError } : {}),
+          isolation: publicIsolation,
+          model,
+        };
+      } catch (error) {
+        throw withDelegationRunAudit(error, runAudit);
+      }
     } finally {
+      if (preparedIsolation?.profilePath) {
+        await isolation.removeProfile(preparedIsolation.profilePath);
+      }
       await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
@@ -1506,6 +2389,7 @@ except BaseException as exc:
       `- workspacePath: ${result.workspacePath || "."}`,
       result.model ? `- model: ${result.model}` : "",
       "- boundary: Reviewable coding artifact only. Shell, filesystem, provider secrets, trusted memory writes, and external sends remain governed by ResonantOS.",
+      ...isolationResultLines(result),
       "",
       "## Final Summary",
       result.finalSummary,
@@ -1609,6 +2493,12 @@ except BaseException as exc:
         ? deterministicOpenCodeResult(packet, payload)
         : await runOpenCodeCliDelegation(command, packet, payload);
     } catch (error) {
+      await appendDelegationExecutionAudit(
+        "opencode",
+        fieldFromMarkdown(packet, "id") || path.basename(taskPath, ".md"),
+        "failed",
+        error?.delegationRunAudit,
+      );
       const updated = await writeDelegationStatus(taskPath, "failed", {
         failedAt: new Date().toISOString(),
         failureReason: error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500),
@@ -1616,11 +2506,20 @@ except BaseException as exc:
       return {
         ...delegationSummaryFromMarkdown(taskPath, updated, await stat(taskPath)),
         failureReason: error instanceof Error ? error.message : String(error),
+        ...(error?.delegationRunAudit?.isolation ? { isolation: error.delegationRunAudit.isolation } : {}),
+        ...(error?.delegationRunAudit?.changeAudit ? { changeAudit: error.delegationRunAudit.changeAudit } : {}),
+        ...(error?.delegationRunAudit?.changeAuditError ? { changeAuditError: error.delegationRunAudit.changeAuditError } : {}),
         status: "failed",
       };
     }
     try {
       const artifactPath = await writeOpenCodeResultArtifact(taskPath, packet, result);
+      await appendDelegationExecutionAudit(
+        "opencode",
+        fieldFromMarkdown(packet, "id") || path.basename(taskPath, ".md"),
+        "completed",
+        result,
+      );
       let updated = await writeDelegationStatus(taskPath, "completed", {
         completedAt: new Date().toISOString(),
         resultArtifactPath: path.relative(userRoot(), artifactPath),
@@ -1634,9 +2533,20 @@ except BaseException as exc:
           path: path.relative(userRoot(), artifactPath),
           ...result,
         },
+        ...(result.isolation ? { isolation: result.isolation } : {}),
+        ...(result.changeAudit ? { changeAudit: result.changeAudit } : {}),
+        ...(result.changeAuditError ? { changeAuditError: result.changeAuditError } : {}),
         status: "completed",
       };
     } catch (error) {
+      if (result?.isolation) {
+        await appendDelegationExecutionAudit(
+          "opencode",
+          fieldFromMarkdown(packet, "id") || path.basename(taskPath, ".md"),
+          "failed",
+          result,
+        );
+      }
       return failDelegationAfterRunning(taskPath, error);
     }
   }
@@ -1961,6 +2871,10 @@ except BaseException as exc:
     executeAddonsStatus,
     executeAddonExecutionSettingsGet,
     executeAddonExecutionSettingsUpdate,
+    executeAddonUninstallAudit,
+    executeAddonRunningWork,
+    executeAddonUserDataList,
+    executeAddonUserDataDelete,
     executeHermesDashboardStatus,
     executeHermesDashboardStart,
     executeHermesDashboardStop,

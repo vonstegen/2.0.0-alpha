@@ -109,6 +109,10 @@ applied from the manifest or current preset, not from pre-uninstall state.
 
 Default policy: uninstall deletes add-on config and capability/private-provider
 links, but retains user data with a warning.
+Bridge task-5 cleanup can delete queued, completed, failed, blocked, and
+cancelled delegation packets and regular result artifacts while refusing running
+packets; no bridge intake file currently carries a structured add-on id, so
+intake lists and deletes nothing until attribution is added.
 
 In this codebase, add-on config means `AddOnInstallation.config`, including:
 
@@ -188,6 +192,11 @@ The controller-level mutation should return enough structured detail for the
 bridge/UI caller to append this audit entry without putting secrets or raw user
 content into the log.
 
+The bridge exposes `POST /addons/uninstall-audit` with `addon-record-write` to
+persist the shell's audit record and `POST /addons/running-work` with
+`addon-record-read` to report persisted running delegation packets before
+uninstall.
+
 ## Kernel-adjacent add-ons (ADR-026)
 
 ADR-026 says the minimal kernel owns add-on registry, installer, lifecycle,
@@ -212,6 +221,7 @@ while they are the active provider for a kernel-adjacent system slot; disable is
 still allowed. Sideloaded add-ons are always uninstallable. Once a replacement
 owns the affected slot, the bundled default can be uninstalled because ADR-026
 requires replaceability.
+The typed selection lives in `ResonantShellState.activeSystemSlotProviderIds`, `activeSystemSlotProvider` consults it first, and changing a selection is a later task.
 
 Build-testable predicate:
 
@@ -237,14 +247,20 @@ when the sideloaded add-on provides a system slot.
 2. Should uninstall stop or cancel currently running local add-on work first?
    Recommended default: yes, attempt a best-effort stop before the state
    mutation and block uninstall if the runtime cannot reach a safe stopped
-   state.
+   state. **Answered 2026-09-07 (release owner): yes — implemented in task 2.** Scope of the stop hook in task 3: the desktop shell has no delegation-cancel primitive, and task workspaces are listable but carry no run status; the in-flight registry covers Logician script and hook runs, browser engine install, and Hermes install. The Hermes dashboard, OpenCode service start/stop, OpenCode task execution from the Delegation workspace, task-workspace creation from chat, and browser sessions are not stopped by uninstall in task 3; the host-side running-delegation check lands with task 4.
+   The bridge's running-delegation signal is the persisted packet status, not
+   process liveness: a crash after a packet is marked running and before it is
+   finalised leaves it running, the route keeps reporting it, and uninstall
+   stays blocked until a human cancels it through the existing Hermes or
+   OpenCode cancel routes. Packets are never auto-expired. Engineer delegations
+   have no catalog add-on and never block an uninstall.
 3. Which surface owns active system-slot provider selection?
    Recommended default: add an explicit typed field under shared runtime state
-   before enforcing kernel-adjacent uninstall blocking.
+   before enforcing kernel-adjacent uninstall blocking. **Answered 2026-09-07 (release owner): yes — implemented in task 2.**
 4. Should "also delete user data" delete app-owned delegation and intake records
    together or as separate choices?
    Recommended default: separate choices, because Living Archive intake/review
-   has a different retention policy than delegation artifacts.
+   has a different retention policy than delegation artifacts. **Answered 2026-09-08 (release owner): separate choices — implemented in task 5 as two buckets (`delegation`, `intake`) with independent acknowledgements.**
 5. Should uninstall audit retention be user-prunable?
    Recommended default: retain governance audit indefinitely for Alpha/Beta and
    add export/prune policy later.
@@ -271,8 +287,8 @@ when the sideloaded add-on provides a system slot.
 
 3. UI control and confirmation (M)
    - Files: `src/modules/addons/AddOnsWorkspace.tsx`,
-     `src/modules/addons/AddOnsWorkspace.test.tsx`, `src/App.tsx`.
-   - TDD first: add `shows Uninstall for installed add-ons`, `confirmation copy states config is deleted and user data retained`, `does not show Uninstall for blocked active bundled defaults`, and `calls uninstall handler only after confirmation`.
+     `src/modules/addons/AddOnsWorkspace.test.tsx`, `src/App.tsx`. **Implemented in task 3 (2026-09-07).**
+   - TDD first: add `shows Uninstall for installed add-ons`, `confirmation copy states config is deleted and user data retained`, `shows a disabled Uninstall with the slot reason for blocked active bundled defaults`, and `calls uninstall handler only after confirmation`.
    - Implementation: add an Uninstall secondary action in the detail panel,
      show the warning copy from this design, and wire the handler through
      `App.tsx`.
@@ -285,7 +301,10 @@ when the sideloaded add-on provides a system slot.
    - TDD first: add `add-on uninstall appends governance audit entry without secrets` and `uninstall audit route requires addon-record-write`.
    - Implementation: add a narrow audit-write route or reuse an existing
      add-on record-write path to append `addonUninstalled` entries to
-     `addon-governance-audit.jsonl`.
+     `addon-governance-audit.jsonl`. **Implemented in task 4 (2026-09-07):
+     bridge routes only. Persisting the shell's record and consulting the
+     running-delegation check from the desktop shell depend on #374 (the
+     web-mode shell sends no capability tokens).**
 
 5. Optional user-data deletion flow (M)
    - Files: `src/modules/addons/AddOnsWorkspace.tsx`,
@@ -295,7 +314,7 @@ when the sideloaded add-on provides a system slot.
    - TDD first: add `also delete user data lists app-owned paths before delete`,
      `also delete user data refuses external vault paths`, and `also delete user data deletes selected delegation artifacts only after confirmation`.
    - Implementation: expose a second-step cleanup flow limited to app-owned
-     roots and keep external source files out of scope.
+     roots and keep external source files out of scope. **Implemented in task 5 (2026-09-08): bridge routes only** — `POST /addons/user-data/list` (`addon-record-read`) and `POST /addons/user-data/delete` (`addon-record-write`; this capability now includes unlinking files under `Delegations/` and `DelegationArtifacts/`, and the `confirm` token is an acknowledgement, not an authorization boundary). The desktop shell's second-step UI follows #374. No intake file on the bridge carries a structured add-on id — neither the browser-job writer nor the Living Archive source-intake writer records one — so the intake choice lists and deletes nothing until a later Living Archive task adds attribution. The delete route unlinks the realpath it verified, but Node.js has no `unlinkat`, so a same-UID writer that swaps a real ancestor directory for a symlink between the check and the unlink could still redirect it; the delegation sandbox profile (#326) grants add-ons no write access under `BrowserFirst/`, and the bridge's single event loop is the only other writer. A failed governance-audit append is reported as `auditRecorded: false` on the response and never turns a completed deletion into a 500.
 
 6. Docs update (S)
    - Files: `docs/addons/addon-lifecycle-uninstall-design.md`,

@@ -78,6 +78,10 @@ const addonHandlers = [
   "executeAddonDraftProviderHandoff",
   "executeDelegationRecord",
   "executeDelegationList",
+  "executeAddonUninstallAudit",
+  "executeAddonRunningWork",
+  "executeAddonUserDataList",
+  "executeAddonUserDataDelete",
   "executeGoalRecord",
 ];
 
