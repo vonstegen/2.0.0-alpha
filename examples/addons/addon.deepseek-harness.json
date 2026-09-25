@@ -1,0 +1,126 @@
+{
+  "id": "addon.deepseek-harness",
+  "name": "DeepSeek Harness",
+  "version": "0.1.0",
+  "author": "Resonant Alpha",
+  "category": "agent",
+  "sdkVersion": "0.1.0",
+  "description": "Example external-agent-runtime add-on that dispatches chat completions to a local Cordis service exposing the DeepSeek OpenAI-compatible interface.",
+  "runtimeType": "agent-addon",
+  "surfaces": [
+    {
+      "id": "deepseek-harness-status",
+      "type": "panel",
+      "label": "DeepSeek Harness",
+      "description": "Configure and monitor the local DeepSeek-compatible external agent runtime."
+    }
+  ],
+  "requestedCapabilities": [
+    {
+      "capability": "providers",
+      "granted": false,
+      "scope": "system",
+      "revocationBehavior": "hard-stop"
+    },
+    {
+      "capability": "network",
+      "granted": false,
+      "scope": "self",
+      "revocationBehavior": "hard-stop"
+    },
+    {
+      "capability": "agent-delegation",
+      "granted": false,
+      "scope": "workspace",
+      "revocationBehavior": "degrade"
+    }
+  ],
+  "provenance": {
+    "tier": "sideloaded-unverified",
+    "verificationState": "unverified",
+    "signed": false
+  },
+  "runtimeIsolation": {
+    "boundary": "host-mediated-service",
+    "supportsDegradedMode": true,
+    "requiresReviewedGrant": true
+  },
+  "grantPresets": [],
+  "providerRequirements": {
+    "sharedProfiles": ["openai-compatible-deepseek"],
+    "supportsPrivateCredentials": true,
+    "preferredRuntimeKinds": ["remote-user-owned"],
+    "allowExperimentalAuth": true,
+    "fallbackPolicyId": "experimental"
+  },
+  "archiveIntegration": {
+    "readScopes": [],
+    "intakeWriteScopes": [],
+    "canRequestIngest": false,
+    "canWriteKnowledgePages": false
+  },
+  "health": {
+    "strategy": "http-json-deepseek-harness-status",
+    "endpoint": "http://127.0.0.1:3080/health"
+  },
+  "service": {
+    "protocol": "http-json",
+    "entrypoint": "http://127.0.0.1:3080",
+    "healthCommand": "deepseek_harness_status",
+    "shutdownCommand": "deepseek_harness_stop_service"
+  },
+  "delegation": {
+    "acceptsTasks": true,
+    "taskTypes": ["research"],
+    "artifactReturnTypes": ["summary"],
+    "defaultTargetRuntime": "remote-user-owned",
+    "requiresHumanApprovalBeforeExecution": true,
+    "notes": [
+      "The dispatcher pins the outbound request to the host-trusted loopback port; the entrypoint URL is never trusted on its own."
+    ]
+  },
+  "tools": [
+    {
+      "name": "deepseek_harness.status",
+      "description": "Read the local DeepSeek-compatible runtime health and availability.",
+      "requiredCapabilities": ["network", "providers"],
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "audit": {
+        "logRequest": true,
+        "logResult": true,
+        "artifactTypes": ["diagnostic-report"]
+      },
+      "requiresHumanApproval": false
+    },
+    {
+      "name": "deepseek_harness.run_task",
+      "description": "Run a delegated prompt through the local DeepSeek-compatible runtime and return the completion.",
+      "requiredCapabilities": ["network", "providers", "agent-delegation"],
+      "inputSchema": { "type": "object" },
+      "outputSchema": { "type": "object" },
+      "audit": {
+        "logRequest": true,
+        "logResult": true,
+        "artifactTypes": ["summary"]
+      },
+      "requiresHumanApproval": true
+    }
+  ],
+  "installHooks": {
+    "onInstall": "configure-deepseek-harness-endpoint",
+    "onEnable": "verify-deepseek-harness-service"
+  },
+  "compatibility": {
+    "shellVersion": "^0.1.0",
+    "platforms": ["macOS", "linux", "windows"]
+  },
+  "agents": [
+    {
+      "id": "addon.deepseek-harness.agent",
+      "displayName": "DeepSeek Harness",
+      "trustTier": "addon",
+      "workspaceBehavior": "delegated"
+    }
+  ]
+}

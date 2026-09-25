@@ -9,11 +9,15 @@ import {
   isLoopbackAddress,
   assertLoopbackEntrypointResolved,
   consumeSseStream,
+  getSharedLoopbackAgent,
 } from "../host/external-agent-runtime-dispatcher.mjs";
 
 // Writes all chunks synchronously so the test runner sees the test
 // complete without lingering timers.
-async function startSseStub({ chunks = ["data: hello\n\n", "data: world\n\n"], status = 200 } = {}) {
+async function startSseStub({
+  chunks = ["data: hello\n\n", "data: world\n\n"],
+  status = 200,
+} = {}) {
   const server = http.createServer((req, res) => {
     if (req.method !== "POST" || req.url !== "/api/v1/chat/completions") {
       res.writeHead(404).end();
@@ -35,7 +39,9 @@ async function startSseStub({ chunks = ["data: hello\n\n", "data: world\n\n"], s
     port,
     entrypoint: `http://127.0.0.1:${port}`,
     server,
-    async close() { await new Promise((r) => server.close(() => r())); },
+    async close() {
+      await new Promise((r) => server.close(() => r()));
+    },
   };
 }
 
@@ -43,7 +49,15 @@ test("isLoopbackAddress: accepts 127.0.0.1, ::1, and the 127.0.0.0/8 range; reje
   for (const good of ["127.0.0.1", "127.0.0.42", "127.255.255.254", "::1"]) {
     assert.equal(isLoopbackAddress(good), true, `expected ${good} to be loopback`);
   }
-  for (const bad of ["10.0.0.1", "192.168.1.1", "172.16.0.1", "8.8.8.8", "0.0.0.0", "fe80::1", "::2"]) {
+  for (const bad of [
+    "10.0.0.1",
+    "192.168.1.1",
+    "172.16.0.1",
+    "8.8.8.8",
+    "0.0.0.0",
+    "fe80::1",
+    "::2",
+  ]) {
     assert.equal(isLoopbackAddress(bad), false, `expected ${bad} to be non-loopback`);
   }
   assert.equal(isLoopbackAddress(undefined), false);
@@ -52,7 +66,9 @@ test("isLoopbackAddress: accepts 127.0.0.1, ::1, and the 127.0.0.0/8 range; reje
 });
 
 test("assertLoopbackEntrypointResolved: rejects an entrypoint whose port differs from the manifest-declared port", async () => {
-  const result = await assertLoopbackEntrypointResolved("http://127.0.0.1:7777", { expectedPort: "3080" });
+  const result = await assertLoopbackEntrypointResolved("http://127.0.0.1:7777", {
+    expectedPort: "3080",
+  });
   assert.equal(result.ok, false);
   assert.equal(result.reason, "port-mismatch");
   assert.match(result.detail, /7777/);
@@ -60,15 +76,17 @@ test("assertLoopbackEntrypointResolved: rejects an entrypoint whose port differs
 });
 
 test("assertLoopbackEntrypointResolved: accepts an entrypoint whose port matches the manifest-declared port", async () => {
-  const result = await assertLoopbackEntrypointResolved("http://127.0.0.1:3080", { expectedPort: "3080" });
+  const result = await assertLoopbackEntrypointResolved("http://127.0.0.1:3080", {
+    expectedPort: "3080",
+  });
   assert.equal(result.ok, true);
 });
 
 test("postToCordis: streams SSE response without calling response.json()", async (t) => {
   const stub = await startSseStub({
     chunks: [
-      "event: message\ndata: {\"delta\":\"hello\"}\n\n",
-      "event: message\ndata: {\"delta\":\"world\"}\n\n",
+      'event: message\ndata: {"delta":"hello"}\n\n',
+      'event: message\ndata: {"delta":"world"}\n\n',
       "data: [DONE]\n\n",
     ],
   });
@@ -85,9 +103,12 @@ test("postToCordis: streams SSE response without calling response.json()", async
   assert.equal(result.body, null);
   assert.equal(result.stream, true);
   assert.ok(Array.isArray(result.events));
-  assert.ok(result.events.length >= 3, `expected at least 3 SSE events; got ${result.events.length}`);
+  assert.ok(
+    result.events.length >= 3,
+    `expected at least 3 SSE events; got ${result.events.length}`,
+  );
   assert.equal(result.events[0].event, "message");
-  assert.equal(result.events[0].data, "{\"delta\":\"hello\"}");
+  assert.equal(result.events[0].data, '{"delta":"hello"}');
   assert.equal(result.events[result.events.length - 1].data, "[DONE]");
   assert.match(result.sseRaw, /hello/);
   assert.match(result.sseRaw, /world/);
@@ -169,27 +190,11 @@ test("postToCordis: Accept header requests SSE when request.stream is true", asy
 });
 
 // ---------------------------------------------------------------------------
-// Loopback-port bind: verify the dispatcher exposes the bound dispatcher
-// factory and that a caller-supplied fetchImpl is used (the dispatcher does
-// not wrap a custom fetchImpl in the undici dispatcher).
+// Custom fetch: a caller-supplied fetchImpl is used as-is (the dispatcher
+// does not wrap or bind a custom fetchImpl).
 // ---------------------------------------------------------------------------
 
-import { getSharedLoopbackDispatcher } from "../host/external-agent-runtime-dispatcher.mjs";
-
-test("getSharedLoopbackDispatcher: returns an Agent whose connect options bind to a loopback address", () => {
-  const dispatcher = getSharedLoopbackDispatcher();
-  assert.ok(dispatcher, "expected a dispatcher");
-  // undici's Agent stores options under a Symbol. Walk the own-property
-  // symbols to find the options bag and verify the connect.localAddress.
-  const symbols = Object.getOwnPropertySymbols(dispatcher);
-  const optionsSymbol = symbols.find((s) => String(s) === "Symbol(options)");
-  assert.ok(optionsSymbol, "expected a Symbol(options) on the Agent");
-  const opts = dispatcher[optionsSymbol];
-  assert.ok(opts.connect, "expected connect options on the Agent");
-  assert.equal(opts.connect.localAddress, "127.0.0.1");
-});
-
-test("postToCordis: caller-supplied fetchImpl is used as-is (no undici wrapping)", async (t) => {
+test("postToCordis: caller-supplied fetchImpl is used as-is (no wrapping)", async (t) => {
   const stub = await startSseStub({ chunks: ["data: ok\n\n"] });
   t.after(() => stub.close());
 
@@ -210,5 +215,62 @@ test("postToCordis: caller-supplied fetchImpl is used as-is (no undici wrapping)
   // build it, with no dispatcher field injected.
   assert.ok(calledWith, "expected custom fetch to be called");
   assert.equal(calledWith.url, `${stub.entrypoint}/api/v1/chat/completions`);
-  assert.equal(calledWith.init.dispatcher, undefined, "expected no undici dispatcher to be injected into a custom fetchImpl");
+  assert.equal(
+    calledWith.init.dispatcher,
+    undefined,
+    "expected no dispatcher to be injected into a custom fetchImpl",
+  );
+});
+
+test("consumeSseStream: parses CRLF-delimited SSE events", async (t) => {
+  const stub = await startSseStub({
+    chunks: ['event: message\r\ndata: {"delta":"crlf"}\r\n\r\n', "data: [DONE]\r\n\r\n"],
+  });
+  t.after(() => stub.close());
+
+  const result = await postToCordis({
+    entrypoint: stub.entrypoint,
+    request: { stream: true },
+    declaredPort: String(stub.port),
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.stream, true);
+  assert.ok(Array.isArray(result.events));
+  assert.equal(
+    result.events.length,
+    2,
+    `expected 2 CRLF events; got ${JSON.stringify(result.events)}`,
+  );
+  assert.equal(result.events[0].event, "message");
+  assert.equal(result.events[0].data, '{"delta":"crlf"}');
+  assert.equal(result.events[1].data, "[DONE]");
+});
+
+test("getSharedLoopbackAgent: returns a dispatcher with a custom connect (loopback socket pin)", () => {
+  const agent = getSharedLoopbackAgent();
+  assert.ok(agent, "expected a shared loopback Agent");
+  // All undici dispatchers expose `dispatch`; the custom connector is passed
+  // as `connect` to the Agent constructor (a function, not an options object
+  // whose `localAddress` would be overwritten).
+  assert.equal(typeof agent.dispatch, "function");
+  // Reuses the same instance so connection pools aren't duplicated.
+  assert.equal(getSharedLoopbackAgent(), agent);
+});
+
+test("postToCordis: connects to a `localhost` entrypoint through the loopback-pinned Agent", async (t) => {
+  const stub = await startSseStub({ chunks: ["data: ok\n\n"] });
+  t.after(() => stub.close());
+
+  // `localhost` is a NAME, not an IP literal, so this exercises the
+  // resolve-once + loopback-verify path in the connector (rather than the
+  // direct IP-literal fast path).
+  const result = await postToCordis({
+    entrypoint: `http://localhost:${stub.port}`,
+    request: { stream: true },
+    declaredPort: String(stub.port),
+  });
+
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.stream, true);
 });

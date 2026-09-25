@@ -37,6 +37,8 @@ import { resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dirname } from "node:path";
 import { lookup as dnsLookup } from "node:dns/promises";
+import net from "node:net";
+import tls from "node:tls";
 import undici from "undici";
 
 const moduleDir = dirname(fileURLToPath(import.meta.url));
@@ -59,65 +61,96 @@ const ADDON_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}(?:\.[a-z0-9][a-z0-9-]{0,63})*
 export const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
 
 /**
- * Build an undici `Agent` whose outbound sockets bind to a loopback
- * address. The dispatcher uses this for every fetch it issues; a caller
- * that supplies a custom `fetchImpl` is responsible for its own bind.
+ * Outbound transport: loopback socket pin (defense-in-depth).
  *
- * The bind itself is defense-in-depth, not the only loopback guarantee:
- * the hostname check (`LOOPBACK_HOSTS`) and the DNS resolution check
- * (`assertHostnameLoopback`) are the primary guards. The bind adds a
- * socket-level anchor on 127.0.0.1 so the kernel cannot pick an
- * external interface for the outbound connection.
+ * The hostname allowlist (`LOOPBACK_HOSTS`) plus the DNS resolution check
+ * (`assertHostnameLoopback`) are the primary SSRF boundary. This connector
+ * is a second, socket-level layer that closes the DNS-rebinding TOCTOU gap:
  *
- * `fetch` is exposed as a property of the returned object for direct
- * use as `fetchImpl` in `postToCordis`.
+ *   1. The target hostname is resolved ONCE (and cached) by
+ *      `resolveLoopbackOnce`, and the resolved address is verified to be a
+ *      loopback literal before connecting. `net.connect`/`tls.connect` are
+ *      given that exact IP literal, so there is no second resolver step that
+ *      could return a different (non-loopback) address.
+ *   2. The outbound socket's source address is bound to the loopback
+ *      interface (`127.0.0.1` or `::1`) so the kernel cannot pick an
+ *      external interface even if the destination were somehow rewritten.
+ *
+ * IP-literal entrypoints (`127.0.0.1`, `::1`) skip the resolver entirely.
+ * The only name the allowlist admits is `localhost`, which resolves through
+ * the local hosts table; the connector re-verifies loopback regardless.
  */
-let _sharedLoopbackDispatcher = null;
+const loopbackResolutionCache = new Map();
 
-/**
- * Get (or lazily create) a process-wide undici dispatcher bound to
- * 127.0.0.1. The dispatcher is shared across every `postToCordis` call
- * so we don't accumulate connection pools; close it on process exit.
- */
-export function getSharedLoopbackDispatcher({ localAddress = "127.0.0.1", family = 4 } = {}) {
-  if (_sharedLoopbackDispatcher === null) {
-    _sharedLoopbackDispatcher = new undici.Agent({
-      connect: { localAddress, family },
-      bodyTimeout: 30_000,
-      headersTimeout: 30_000,
-      pipelining: 1,
-    });
+function resolveLoopbackOnce(hostname, callback) {
+  const bare = String(hostname ?? "").replace(/^\[|\]$/g, "");
+  const familyOfLiteral = net.isIP(bare);
+  if (familyOfLiteral !== 0) {
+    return callback(null, bare, familyOfLiteral);
   }
-  return _sharedLoopbackDispatcher;
+  const cached = loopbackResolutionCache.get(bare);
+  if (cached) {
+    return callback(null, cached.address, cached.family);
+  }
+  dnsLookup(bare, { all: true }).then((addresses) => {
+    const firstLoopback = addresses.find((entry) => isLoopbackAddress(entry.address));
+    if (!firstLoopback) {
+      return callback(new Error(`host ${bare} does not resolve to a loopback address`));
+    }
+    const family = net.isIP(firstLoopback.address);
+    loopbackResolutionCache.set(bare, { address: firstLoopback.address, family });
+    callback(null, firstLoopback.address, family);
+  }, callback);
 }
 
+function loopbackConnector(options, callback) {
+  const { hostname, protocol, port, servername } = options;
+  resolveLoopbackOnce(hostname, (resolveError, address, family) => {
+    if (resolveError) {
+      return callback(resolveError);
+    }
+    const localAddress = family === 6 ? "::1" : "127.0.0.1";
+    const socketOptions = { host: address, port, family, localAddress };
+
+    if (protocol === "https:") {
+      const socket = tls.connect({
+        ...socketOptions,
+        servername: servername || hostname,
+        ALPNProtocols: ["http/1.1"],
+      });
+      socket.once("secureConnect", () => callback(null, socket));
+      socket.once("error", (err) => callback(err));
+      return socket;
+    }
+
+    const socket = net.connect(socketOptions);
+    socket.setNoDelay(true);
+    socket.once("connect", () => callback(null, socket));
+    socket.once("error", (err) => callback(err));
+    return socket;
+  });
+}
+
+let sharedLoopbackAgent = null;
+
 /**
- * Build an undici `Agent` whose outbound sockets bind to a loopback
- * address. The dispatcher uses this for every fetch it issues; a caller
- * that supplies a custom `fetchImpl` is responsible for its own bind.
- *
- * The bind itself is defense-in-depth, not the only loopback guarantee:
- * the hostname check (`LOOPBACK_HOSTS`) and the DNS resolution check
- * (`assertHostnameLoopback`) are the primary guards. The bind adds a
- * socket-level anchor on 127.0.0.1 so the kernel cannot pick an
- * external interface for the outbound connection.
- *
- * `fetch` is exposed as a property of the returned object for direct
- * use as `fetchImpl` in `postToCordis`.
+ * Get (or lazily create) a process-wide undici `Agent` whose connector pins
+ * every connection to a verified loopback address and binds the source socket
+ * to the loopback interface. Shared so we don't accumulate connection pools.
  */
-export function createLoopbackBoundFetch({ localAddress = "127.0.0.1", family = 4 } = {}) {
-  return {
-    dispatcher: getSharedLoopbackDispatcher({ localAddress, family }),
-    fetch: undici.fetch,
-    localAddress,
-  };
+export function getSharedLoopbackAgent() {
+  if (sharedLoopbackAgent === null) {
+    sharedLoopbackAgent = new undici.Agent({ connect: loopbackConnector });
+  }
+  return sharedLoopbackAgent;
 }
 
 // Field names treated as credential-shaped at any depth during audit
 // redaction. Match is case-insensitive, substring against the lowercased
-// key. Applied at LEAF level only — an object value (e.g. `credentials`
-// holding the actual `{ authorization: "..." }`) is walked into so the
-// inner value is the thing replaced, not the whole object.
+// key. A matching key's entire value is replaced with `[REDACTED]` (leaf or
+// container). A container key that merely *names* a credential (e.g.
+// `credentials`) is not in this list, so it is walked into and its inner
+// `authorization`/`apiKey` leaves are redacted individually.
 const REDACTED_KEY_SUBSTRINGS = ["api-key", "api_key", "apikey", "token", "secret", "password"];
 
 // The only `options` keys the dispatcher will forward to the upstream.
@@ -153,7 +186,11 @@ export function validateAddonId(addonId) {
 export async function findAddonManifest(addonId, { repoRoot = DEFAULT_REPO_ROOT } = {}) {
   const idCheck = validateAddonId(addonId);
   if (!idCheck.ok) {
-    return { ok: false, reason: "addon-id-invalid", detail: `addonId ${JSON.stringify(addonId)} rejected: ${idCheck.reason}` };
+    return {
+      ok: false,
+      reason: "addon-id-invalid",
+      detail: `addonId ${JSON.stringify(addonId)} rejected: ${idCheck.reason}`,
+    };
   }
   const candidates = [
     resolvePath(repoRoot, "examples", "addons"),
@@ -169,7 +206,11 @@ export async function findAddonManifest(addonId, { repoRoot = DEFAULT_REPO_ROOT 
       throw err;
     }
   }
-  return { ok: false, reason: "addon-not-found", detail: `addon manifest ${addonId}.json not found` };
+  return {
+    ok: false,
+    reason: "addon-not-found",
+    detail: `addon manifest ${addonId}.json not found`,
+  };
 }
 
 /**
@@ -192,7 +233,14 @@ export function findTool(manifest, toolName) {
  * every covering grant is treated as non-expiring (the bridge is the
  * source of truth for grant TTL).
  */
-export function checkToolGrants({ tool, perCallerGrants, callerId, now = () => Date.now(), approval } = {}) {
+export function checkToolGrants({
+  tool,
+  perCallerGrants,
+  callerId,
+  now = () => Date.now(),
+  approval,
+  verifyApproval,
+} = {}) {
   const required = tool?.requiredCapabilities ?? [];
   // Fail closed when the tool does not declare its required capabilities.
   // The original `if (required.length === 0) return ok:true` short-circuit
@@ -203,11 +251,25 @@ export function checkToolGrants({ tool, perCallerGrants, callerId, now = () => D
     return { ok: false, missing: [], reason: "capability-undetermined" };
   }
   // Enforce human-approval gate when the tool declares
-  // `requiresHumanApproval: true`. The caller must present a non-empty
-  // `approval` token supplied by the host's approval surface.
+  // `requiresHumanApproval: true`. The caller must present a host-issued
+  // approval token, and the host must supply a verifier for it. The
+  // dispatcher cannot itself decide whether an opaque token is valid, so it
+  // fails closed when the verifier is absent or rejects the token.
   if (tool.requiresHumanApproval === true) {
     if (typeof approval !== "string" || approval.length === 0) {
       return { ok: false, missing: [], reason: "approval-required" };
+    }
+    if (typeof verifyApproval !== "function") {
+      return { ok: false, missing: [], reason: "approval-unverifiable" };
+    }
+    let verified = false;
+    try {
+      verified = Boolean(verifyApproval(approval, { callerId, toolName: tool.name }));
+    } catch {
+      return { ok: false, missing: [], reason: "approval-invalid" };
+    }
+    if (!verified) {
+      return { ok: false, missing: [], reason: "approval-invalid" };
     }
   }
   const missing = [];
@@ -299,7 +361,11 @@ async function assertHostnameLoopback(hostname) {
   const looksLikeIpv4 = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(candidate);
   const looksLikeIpv6 = candidate.includes(":");
   if (looksLikeIpv4 || looksLikeIpv6) {
-    return { ok: false, reason: "entrypoint-not-allowed", detail: `host ${hostname} is not a loopback address` };
+    return {
+      ok: false,
+      reason: "entrypoint-not-allowed",
+      detail: `host ${hostname} is not a loopback address`,
+    };
   }
   // Hostname: resolve and verify every returned address is loopback.
   let addresses;
@@ -307,14 +373,26 @@ async function assertHostnameLoopback(hostname) {
     const result = await dnsLookup(hostname, { all: true });
     addresses = result.map((r) => r.address);
   } catch (err) {
-    return { ok: false, reason: "entrypoint-not-allowed", detail: `DNS lookup of ${hostname} failed: ${String(err && err.message || err)}` };
+    return {
+      ok: false,
+      reason: "entrypoint-not-allowed",
+      detail: `DNS lookup of ${hostname} failed: ${String((err && err.message) || err)}`,
+    };
   }
   if (addresses.length === 0) {
-    return { ok: false, reason: "entrypoint-not-allowed", detail: `DNS lookup of ${hostname} returned no addresses` };
+    return {
+      ok: false,
+      reason: "entrypoint-not-allowed",
+      detail: `DNS lookup of ${hostname} returned no addresses`,
+    };
   }
   for (const addr of addresses) {
     if (!isLoopbackAddress(addr)) {
-      return { ok: false, reason: "entrypoint-not-allowed", detail: `host ${hostname} resolves to ${addr}, which is not a loopback address` };
+      return {
+        ok: false,
+        reason: "entrypoint-not-allowed",
+        detail: `host ${hostname} resolves to ${addr}, which is not a loopback address`,
+      };
     }
   }
   return { ok: true };
@@ -333,34 +411,63 @@ async function assertHostnameLoopback(hostname) {
  */
 export function assertLoopbackEntrypoint(entrypoint) {
   if (typeof entrypoint !== "string" || entrypoint.length === 0) {
-    return { ok: false, reason: "entrypoint-invalid", detail: "service.entrypoint is not a non-empty string" };
+    return {
+      ok: false,
+      reason: "entrypoint-invalid",
+      detail: "service.entrypoint is not a non-empty string",
+    };
   }
   let url;
   try {
     url = new URL(entrypoint);
   } catch {
-    return { ok: false, reason: "entrypoint-invalid", detail: `service.entrypoint is not a valid URL: ${entrypoint}` };
+    return {
+      ok: false,
+      reason: "entrypoint-invalid",
+      detail: `service.entrypoint is not a valid URL: ${entrypoint}`,
+    };
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    return { ok: false, reason: "entrypoint-not-allowed", detail: `protocol ${url.protocol} is not allowed (http/https only)` };
+    return {
+      ok: false,
+      reason: "entrypoint-not-allowed",
+      detail: `protocol ${url.protocol} is not allowed (http/https only)`,
+    };
   }
   if (!LOOPBACK_HOSTS.has(url.hostname)) {
-    return { ok: false, reason: "entrypoint-not-allowed", detail: `host ${url.hostname} is not loopback; only 127.0.0.1, ::1, [::1], localhost are allowed` };
+    return {
+      ok: false,
+      reason: "entrypoint-not-allowed",
+      detail: `host ${url.hostname} is not loopback; only 127.0.0.1, ::1, [::1], localhost are allowed`,
+    };
   }
   if (url.port === "0") {
-    return { ok: false, reason: "entrypoint-not-allowed", detail: "port 0 is not allowed (would resolve to a kernel-chosen port)" };
+    return {
+      ok: false,
+      reason: "entrypoint-not-allowed",
+      detail: "port 0 is not allowed (would resolve to a kernel-chosen port)",
+    };
   }
   // Reject userinfo (`http://u:p@host`) — the raw entrypoint could otherwise
   // smuggle credentials into the URL handed to fetch, and the audit ledger
   // would record them in the `entrypoint` field.
   if (url.username !== "" || url.password !== "") {
-    return { ok: false, reason: "entrypoint-not-allowed", detail: "userinfo (user:password@host) is not allowed in service.entrypoint" };
+    return {
+      ok: false,
+      reason: "entrypoint-not-allowed",
+      detail: "userinfo (user:password@host) is not allowed in service.entrypoint",
+    };
   }
   // Reject query and fragment: the dispatcher appends `/api/v1/chat/completions`
   // to the URL, and an entrypoint like `http://host?x=y` would otherwise put
   // the path in the query string.
   if (url.search !== "" || url.hash !== "") {
-    return { ok: false, reason: "entrypoint-not-allowed", detail: "query string and fragment are not allowed in service.entrypoint (dispatcher appends a fixed path)" };
+    return {
+      ok: false,
+      reason: "entrypoint-not-allowed",
+      detail:
+        "query string and fragment are not allowed in service.entrypoint (dispatcher appends a fixed path)",
+    };
   }
   return { ok: true, url };
 }
@@ -373,7 +480,7 @@ export function assertLoopbackEntrypoint(entrypoint) {
  * `localhost` to an external IP.
  *
  * `expectedPort`: when provided, the URL's port MUST equal this value
- * (the manifest-declared port). Any other port — even a loopback one —
+ * (the host-trusted port). Any other port — even a loopback one —
  * is rejected: the bridge, the OpenCode server, the Hermes dashboard
  * and any other local service must not be reachable through a
  * different addon's entrypoint.
@@ -384,17 +491,19 @@ export async function assertLoopbackEntrypointResolved(entrypoint, { expectedPor
   const { url } = staticCheck;
   // Strip IPv6 brackets if present (hostname has them for the URL; we
   // want the bare literal for the IP classifier).
-  const hostname = url.hostname.startsWith("[") && url.hostname.endsWith("]")
-    ? url.hostname.slice(1, -1)
-    : url.hostname;
+  const hostname =
+    url.hostname.startsWith("[") && url.hostname.endsWith("]")
+      ? url.hostname.slice(1, -1)
+      : url.hostname;
   const dnsCheck = await assertHostnameLoopback(hostname);
   if (!dnsCheck.ok) return dnsCheck;
   if (expectedPort !== undefined && expectedPort !== null) {
-    if (url.port !== String(expectedPort)) {
+    const effectivePort = url.port || (url.protocol === "https:" ? "443" : "80");
+    if (effectivePort !== String(expectedPort)) {
       return {
         ok: false,
         reason: "port-mismatch",
-        detail: `entrypoint port ${url.port || "(default)"} does not match the manifest-declared port ${expectedPort}`,
+        detail: `entrypoint port ${effectivePort || "(default)"} does not match the host-trusted port ${expectedPort}`,
       };
     }
   }
@@ -404,10 +513,11 @@ export async function assertLoopbackEntrypointResolved(entrypoint, { expectedPor
 /**
  * Recursive redact of credential-shaped values from an object. Walks
  * plain objects and arrays, returning a deep clone with every matching
- * LEAF value replaced by the literal `[REDACTED]`. A credential-shaped
- * key whose value is itself an object is recursed into, so a structure
- * like `{ credentials: { authorization: "..." } }` redacts the inner
- * authorization rather than collapsing the whole credentials object.
+ * credential key's VALUE replaced by `[REDACTED]` — whether that value is
+ * a leaf or a nested container. A container key that merely *names* a
+ * credential (e.g. `credentials`) is recursed into so the inner
+ * `authorization`/`apiKey` leaves are redacted rather than collapsing the
+ * whole object.
  */
 export function redactRequestForLog(value, depth = 0) {
   if (depth > 8) return "[REDACTED:depth-limit]";
@@ -427,9 +537,12 @@ export function redactRequestForLog(value, depth = 0) {
       const lower = key.toLowerCase();
       const child = value[key];
       const isAuth = lower === "authorization";
-      const childIsLeaf = child === null || typeof child !== "object";
-      const isCredentialLeaf = childIsLeaf && REDACTED_KEY_SUBSTRINGS.some((needle) => lower.includes(needle));
-      if (isAuth || isCredentialLeaf) {
+      // A credential-shaped key is sensitive regardless of whether its value
+      // is a leaf or a container. Redact the ENTIRE subtree so containers like
+      // `apiKey: ["..."]` or `password: { value: "..." }` cannot leak their
+      // contents into the audit record.
+      const isCredentialKey = REDACTED_KEY_SUBSTRINGS.some((needle) => lower.includes(needle));
+      if (isAuth || isCredentialKey) {
         out[key] = "[REDACTED]";
       } else {
         out[key] = redactRequestForLog(child, depth + 1);
@@ -441,18 +554,6 @@ export function redactRequestForLog(value, depth = 0) {
 }
 
 /**
- * Effectful: POST to the Cordis endpoint. Returns `{ ok, status, body,
- * error }` where `body` is the parsed JSON response (or null on
- * network error) and `error` is set only on transport failure.
- *
- * The loopback assertion runs first; a non-loopback entrypoint is
- * short-circuited to `{ ok: false, status: 0, body: null, reason:
- * "entrypoint-not-allowed" }` without any network call.
- *
- * `fetch` is used directly (Node 18+). Caller passes an `AbortSignal`
- * if they want timeout.
- */
-/**
  * Drain an SSE response body. Parses each `event:` / `data:` block as a
  * single SSE event. The stream is fully consumed on every path; if the
  * caller stops reading, the underlying reader is cancelled so the
@@ -460,7 +561,10 @@ export function redactRequestForLog(value, depth = 0) {
  *
  * `textDecoder` is exposed for tests; production callers leave it unset.
  */
-export async function consumeSseStream(response, { maxBytes = 8 * 1024 * 1024, textDecoder = new TextDecoder("utf-8") } = {}) {
+export async function consumeSseStream(
+  response,
+  { maxBytes = 8 * 1024 * 1024, textDecoder = new TextDecoder("utf-8") } = {},
+) {
   if (!response || !response.body) {
     return { events: [], raw: "", truncated: false, closed: true };
   }
@@ -469,8 +573,6 @@ export async function consumeSseStream(response, { maxBytes = 8 * 1024 * 1024, t
   let raw = "";
   let buffer = "";
   let truncated = false;
-  let currentEvent = null;
-  let currentData = [];
   try {
     while (true) {
       const { value, done } = await reader.read();
@@ -481,10 +583,11 @@ export async function consumeSseStream(response, { maxBytes = 8 * 1024 * 1024, t
         truncated = true;
         break;
       }
-      buffer += chunk;
-      // SSE messages are separated by a blank line (`\n\n`). Split on
-      // either \r\n\r\n or \n\n; the buffer is split line-by-line
-      // and re-buffered when a message isn't complete yet.
+      // Normalize line endings to LF so CRLF-delimited streams (which the
+      // SSE spec permits) split on the same blank-line boundary as LF-only
+      // streams. Per-chunk replacement is safe across chunk boundaries: a
+      // CRLF split across two chunks becomes `\n` + `\n` == `\n\n`.
+      buffer += chunk.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
       let boundary = buffer.indexOf("\n\n");
       while (boundary !== -1) {
         const block = buffer.slice(0, boundary);
@@ -508,9 +611,20 @@ export async function consumeSseStream(response, { maxBytes = 8 * 1024 * 1024, t
     // a normal end-of-stream we issue cancel() to release the connection
     // back to the pool — fetch() does not release a streaming body until
     // the reader is explicitly closed or the response is fully drained.
-    try { await reader.cancel(); } catch { /* already closed */ }
+    try {
+      await reader.cancel();
+    } catch {
+      /* already closed */
+    }
   }
   return { events, raw, truncated, closed: true };
+}
+
+function normalizeDeclaredPort(port) {
+  if (port === undefined || port === null || port === "") return null;
+  const num = typeof port === "number" ? port : Number(String(port).trim());
+  if (!Number.isInteger(num) || num < 1 || num > 65535) return null;
+  return String(num);
 }
 
 export async function postToCordis({
@@ -520,17 +634,32 @@ export async function postToCordis({
   fetchImpl,
   declaredPort,
   consumeSse = consumeSseStream,
-  loopbackBind = true,
 }) {
-  // Static + DNS loopback assertion. The static check rejects malformed
-  // URLs, non-loopback hosts, port 0, userinfo, query and fragment. The
-  // DNS check rejects name-based hosts that resolve to a non-loopback
-  // address. `declaredPort` is the manifest-declared port; when supplied
-  // the entrypoint's port must match it exactly.
-  const loopback = await assertLoopbackEntrypointResolved(entrypoint, { expectedPort: declaredPort });
+  // Host-trusted port is required BEFORE any egress. A loopback hostname is
+  // not enough: the bridge, the OpenCode server, the Hermes dashboard and any
+  // other local service all share the loopback interface, so the dispatcher
+  // must be pinned to the exact port the host authorized for this addon. The
+  // port must never be derived from the entrypoint URL under test.
+  const trustedPort = normalizeDeclaredPort(declaredPort);
+
+  // Loopback assertion (static + DNS) runs FIRST so a non-loopback host is
+  // reported as `entrypoint-not-allowed` rather than `port-undetermined`.
+  const loopback = await assertLoopbackEntrypointResolved(entrypoint, {
+    expectedPort: trustedPort,
+  });
   if (!loopback.ok) {
     return { ok: false, status: 0, body: null, reason: loopback.reason, detail: loopback.detail };
   }
+  if (trustedPort === null) {
+    return {
+      ok: false,
+      status: 0,
+      body: null,
+      reason: "port-undetermined",
+      detail: "no host-trusted port was supplied; refusing to dispatch to a loopback service",
+    };
+  }
+
   // Build the URL from `origin` (scheme + host + port). The previous
   // implementation appended the path to `href`, which put the path into
   // the query string for entrypoints like `http://host?x=y`.
@@ -548,43 +677,30 @@ export async function postToCordis({
     redirect: "error",
   };
   if (signal) init.signal = signal;
-  // Build the outbound fetch. When `loopbackBind` is true (default), the
-  // dispatcher uses an undici Agent whose sockets bind to 127.0.0.1 —
-  // the loopback interface — so the kernel cannot pick an external
-  // interface for the outbound connection. A caller can opt out by
-  // passing `loopbackBind: false`, or supply a custom `fetchImpl` (in
-  // which case the caller is responsible for its own bind).
-  let activeFetch = fetchImpl;
-  let dispatcherToClose = null;
-  if (activeFetch === undefined) {
-    if (loopbackBind) {
-      // Reuse a module-level dispatcher so we don't spawn a new
-      // undici Agent (and its keep-alive connection pool) on every
-      // call. The dispatcher is closed when the process exits; for
-      // tests, callers can pass `loopbackBind: false` or supply a
-      // custom `fetchImpl` to avoid sharing state.
-      dispatcherToClose = getSharedLoopbackDispatcher();
-      activeFetch = (u, i) => undici.fetch(u, { ...i, dispatcher: dispatcherToClose });
-    } else {
-      activeFetch = globalThis.fetch;
-    }
-  }
+
+  // Custom `fetchImpl` (tests) is used as-is; otherwise use the
+  // loopback-pinned undici Agent (see `getSharedLoopbackAgent`) so the
+  // outbound connection is resolved once to a loopback address and its source
+  // socket is bound to the loopback interface.
+  const activeFetch =
+    fetchImpl ??
+    ((url, init) => undici.fetch(url, { ...init, dispatcher: getSharedLoopbackAgent() }));
+
   let response;
   try {
     response = await activeFetch(url, init);
   } catch (error) {
     return { ok: false, status: 0, body: null, error: String(error) };
   }
-  const isSse = request?.stream === true
-    || (typeof response.headers?.get === "function"
-        && (response.headers.get("content-type") ?? "").toLowerCase().includes("text/event-stream"));
+  const isSse =
+    request?.stream === true ||
+    (typeof response.headers?.get === "function" &&
+      (response.headers.get("content-type") ?? "").toLowerCase().includes("text/event-stream"));
   if (isSse) {
     // Drain the SSE stream fully. `consumeSseStream` cancels the reader
     // in a `finally` block so the socket is closed on every path — normal
     // end, truncation, or upstream error. We never call `response.json()`
-    // on a streaming response: doing so would return `{ outcome: "allow",
-    // response: null }` (the body is not JSON-serialised while streaming)
-    // and leave the socket open.
+    // on a streaming response.
     try {
       const sse = await consumeSse(response);
       return {
@@ -601,29 +717,61 @@ export async function postToCordis({
       // Even on parse failure, the stream was drained (see consumeSseStream's
       // finally block). Return a deny-shaped result so the bridge can record
       // the upstream as errored.
-      return { ok: false, status: response.status, body: null, stream: true, events: [], sseClosed: true, error: String(error) };
+      return {
+        ok: false,
+        status: response.status,
+        body: null,
+        stream: true,
+        events: [],
+        sseClosed: true,
+        error: String(error),
+      };
     }
   }
   // Non-streaming: JSON response, body read once.
   let body = null;
+  let jsonError = null;
   try {
     body = await response.json();
-  } catch {
+  } catch (error) {
+    jsonError = String(error);
     body = null;
+  }
+  // A 2xx with a body that is not valid JSON must not be reported as success
+  // (fail closed). A non-2xx is already `ok: false` regardless of body shape.
+  if (response.ok && jsonError !== null) {
+    return {
+      ok: false,
+      status: response.status,
+      body: null,
+      error: `upstream returned a non-JSON body: ${jsonError}`,
+    };
   }
   return { ok: response.ok, status: response.status, body };
 }
 
 /**
  * The single callable entry point for the bridge. Returns one of:
- *   - `{ outcome: "allow", response: <upstream body> }`
+ *   - `{ outcome: "allow", response: <upstream body> }` for JSON replies
+ *   - `{ outcome: "allow", stream: true, events, sseRaw, sseClosed }` for SSE
  *   - `{ outcome: "deny", reason: <deny code>, detail: <string> }`
  *
- * Caller MUST pass `auditLedger.record(...)`. If omitted, audit is
- * silently skipped — but in production callers always wire it.
+ * Host-authority contract (both inputs fail closed when absent):
+ *   - `declaredPort` (number | string): the host-validated loopback port this
+ *     addon is authorized to use. The host derives it from its own reserved-port
+ *     allowlist — never from `service.entrypoint`. The dispatcher only checks
+ *     that the entrypoint's effective port equals it. Missing/invalid →
+ *     `port-undetermined`; mismatch → `port-mismatch`.
+ *   - `verifyApproval(approval, { callerId, toolName }) => boolean`: the host's
+ *     approval verifier for tools with `requiresHumanApproval: true`. The token
+ *     is opaque to the dispatcher; it only calls this verifier and fails closed
+ *     (`approval-unverifiable` / `approval-invalid`) when the verifier is
+ *     absent, throws, or returns falsy.
  *
- * `repoRoot` (optional) overrides the manifest search root. Useful for
- * tests; production callers leave it unset.
+ * Caller MUST pass `auditLedger.record(...)`. If omitted, audit is silently
+ * skipped — but in production callers always wire it.
+ *
+ * `repoRoot` (optional) overrides the manifest search root. Useful for tests.
  */
 export async function dispatchExternalAgentRuntime({
   addonId,
@@ -635,6 +783,9 @@ export async function dispatchExternalAgentRuntime({
   fetchImpl,
   repoRoot,
   approval,
+  declaredPort,
+  verifyApproval,
+  consumeSse,
 }) {
   const lookup = await findAddonManifest(addonId, { repoRoot });
   if (!lookup.ok) {
@@ -649,13 +800,18 @@ export async function dispatchExternalAgentRuntime({
       detail: `tool ${toolName} not declared in addon ${addonId}`,
     };
   }
-  const grant = checkToolGrants({ tool, perCallerGrants, callerId, approval });
+  const grant = checkToolGrants({ tool, perCallerGrants, callerId, approval, verifyApproval });
   if (!grant.ok) {
-    const detail = grant.reason === "approval-required"
-      ? `tool ${toolName} requires human approval; no approval token supplied`
-      : grant.reason === "capability-undetermined"
-        ? `tool ${toolName} declares no requiredCapabilities; cannot be dispatched without explicit policy`
-        : `caller ${callerId} missing per-caller grants for: ${grant.missing.join(", ")}`;
+    const detail =
+      grant.reason === "approval-required"
+        ? `tool ${toolName} requires human approval; no approval token supplied`
+        : grant.reason === "approval-unverifiable"
+          ? `tool ${toolName} requires human approval; no host approval verifier was supplied`
+          : grant.reason === "approval-invalid"
+            ? `tool ${toolName} requires human approval; the supplied token failed host verification`
+            : grant.reason === "capability-undetermined"
+              ? `tool ${toolName} declares no requiredCapabilities; cannot be dispatched without explicit policy`
+              : `caller ${callerId} missing per-caller grants for: ${grant.missing.join(", ")}`;
     return {
       outcome: "deny",
       reason: grant.reason ?? "capability-denied",
@@ -663,29 +819,19 @@ export async function dispatchExternalAgentRuntime({
     };
   }
   const entrypoint = manifest.service?.entrypoint;
-  // Extract the manifest-declared port so the dispatcher can refuse any
-  // entrypoint that targets a different loopback port. The bridge, the
-  // OpenCode server, the Hermes dashboard and any other local service
-  // must not be reachable through a different addon's entrypoint.
-  let declaredPort;
-  if (typeof entrypoint === "string" && entrypoint.length > 0) {
-    try {
-      const tmp = new URL(entrypoint);
-      declaredPort = tmp.port || (tmp.protocol === "https:" ? "443" : "80");
-    } catch { /* invalid entrypoint — postToCordis will reject it */ }
-  }
   const request = buildChatCompletionsRequest(payload ?? {});
-  const response = await postToCordis({ entrypoint, request, fetchImpl, declaredPort });
-  // Surface entrypoint-level deny reasons (loopback assertion, port
-  // mismatch, DNS check) WITHOUT writing to the audit ledger: the
-  // dispatcher never made an upstream call, so there is nothing to
-  // audit. The caller still receives a structured deny with the
-  // specific reason (entrypoint-invalid, entrypoint-not-allowed,
-  // port-mismatch).
+  // `declaredPort` is the host-trusted port, supplied by the bridge. The
+  // dispatcher must never derive it from `service.entrypoint` (that would
+  // compare the URL against itself and admit any loopback port).
+  const response = await postToCordis({ entrypoint, request, fetchImpl, declaredPort, consumeSse });
+  // Entrypoint-level denies (loopback assertion, port mismatch/undetermined,
+  // DNS check) happen BEFORE any upstream call, so there is nothing to audit.
   if (response.reason && response.status === 0) {
     return { outcome: "deny", reason: response.reason, detail: response.detail };
   }
   const redactedRequest = redactRequestForLog(request);
+  const streamTruncated = response.stream === true && response.sseTruncated === true;
+  const upstreamOk = response.ok && !streamTruncated;
   if (auditLedger?.record) {
     auditLedger.record({
       callerId,
@@ -694,17 +840,45 @@ export async function dispatchExternalAgentRuntime({
       entrypoint,
       request: redactedRequest,
       upstreamStatus: response.status,
-      upstreamOk: response.ok,
-      denyReason: response.ok ? null : response.status === 0 ? "upstream-unreachable" : "upstream-error",
+      upstreamOk,
+      stream: response.stream === true,
+      sseTruncated: response.sseTruncated === true,
+      denyReason: upstreamOk
+        ? null
+        : response.status === 0
+          ? "upstream-unreachable"
+          : streamTruncated
+            ? "upstream-truncated"
+            : "upstream-error",
     });
   }
-  if (!response.ok) {
+  if (!upstreamOk) {
     return {
       outcome: "deny",
-      reason: response.status === 0 ? "upstream-unreachable" : "upstream-error",
-      detail: response.error ?? `upstream status ${response.status}`,
+      reason:
+        response.status === 0
+          ? "upstream-unreachable"
+          : streamTruncated
+            ? "upstream-truncated"
+            : "upstream-error",
+      detail:
+        response.error ??
+        (streamTruncated
+          ? "upstream SSE stream was truncated"
+          : `upstream status ${response.status}`),
       upstreamStatus: response.status,
       upstreamBody: response.body,
+    };
+  }
+  if (response.stream === true) {
+    // Return the parsed SSE events rather than discarding them at the boundary.
+    return {
+      outcome: "allow",
+      stream: true,
+      events: response.events ?? [],
+      sseRaw: response.sseRaw ?? "",
+      sseClosed: response.sseClosed === true,
+      upstreamStatus: response.status,
     };
   }
   return { outcome: "allow", response: response.body };

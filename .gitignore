@@ -82,3 +82,7 @@ browser-first/certs/
 .vscode/
 *.swp
 docs/code-forge-architecture/
+
+# Discord sync: raw transcripts + cursors are local-only (docs/discord-sync holds the distilled digests)
+scripts/discord-sync/raw/
+scripts/discord-sync/state/

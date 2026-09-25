@@ -1,0 +1,312 @@
+{
+  "name": "ResonantOS Add-on SDK — Architecture Map",
+  "nodes": [
+    {
+      "parameters": {
+        "ruleDefinitions": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "trigger-condition",
+                    "leftValue": "={{ $json.trigger }}",
+                    "rightValue": "manual",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "manifest:received"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "trigger-manual",
+      "name": "▶ Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [-880, 0],
+      "notes": "Click to walk a manifest through the SDK pipeline. Visualizes what we're building — no side effects."
+    },
+    {
+      "parameters": {
+        "jsCode": "// SDK public entrypoint — packages/addon-sdk/src/index.ts\n// Re-exports contracts, validation, registry, surface-routing,\n// architecture, isolation, native-tools, permission-diff.\nconst manifestExample = {\n  id: 'addon.example.deepseek-harness',\n  version: '0.1.0',\n  sdkVersion: '0.1.0',\n  name: 'DeepSeek Harness Bridge',\n  description: 'Local-service add-on bridging ResonantOS to the DeepSeek Harness runtime.',\n  runtime: { type: 'local-service', entry: './dist/server.mjs' },\n  capabilities: ['llm.infer', 'channel.send', 'notifications'],\n  releaseTrustTier: 'developer',\n  capabilityRiskClass: 'moderate'\n};\n\nreturn [{\n  json: {\n    stage: 'manifest:received',\n    manifest: manifestExample,\n    sdkVersion: '0.1.0',\n    packageName: '@resonantos/addon-sdk'\n  }\n}];"
+      },
+      "id": "node-manifest-source",
+      "name": "📦 Add-on Manifest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-640, 0],
+      "notes": "Represents an authored AddOnSdkManifest — the data shape third parties ship."
+    },
+    {
+      "parameters": {
+        "jsCode": "// contracts.ts — AddOnSdkManifest, ADDON_CAPABILITIES, Capability, CapabilityGrant\nconst ADDON_CAPABILITIES = [\n  'llm.infer',\n  'llm.stream',\n  'channel.send',\n  'channel.account-write',\n  'notifications',\n  'storage.read',\n  'storage.write',\n  'net.fetch',\n  'browser.tabs',\n  'tools.invoke'\n];\nconst m = $json.manifest;\nconst requested = (m.capabilities || []).filter(c => ADDON_CAPABILITIES.includes(c));\nconst unknown = (m.capabilities || []).filter(c => !ADDON_CAPABILITIES.includes(c));\nreturn [{ json: { ...$json, stage: 'contracts:checked', capabilitiesKnown: requested, capabilitiesUnknown: unknown, allCapabilities: ADDON_CAPABILITIES } }];"
+      },
+      "id": "node-contracts",
+      "name": "📜 contracts.ts (Capability Model)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-400, -260],
+      "notes": "Public type & constant surface: AddOnSdkManifest, ADDON_CAPABILITIES, Capability."
+    },
+    {
+      "parameters": {
+        "jsCode": "// validation.ts — validateAddOnManifest, assertValidAddOnManifest\n// deterministic; callable in dev, CI, submission processing, host install.\nconst issues = [];\nconst m = $json.manifest;\nif (!m.id) issues.push({ code: 'E001', message: 'manifest.id required' });\nif (!m.version) issues.push({ code: 'E002', message: 'manifest.version required' });\nif (!m.capabilities || m.capabilities.length === 0) issues.push({ code: 'E003', message: 'manifest.capabilities must be non-empty' });\nif (($json.capabilitiesUnknown || []).length > 0) issues.push({ code: 'E010', message: 'unknown capabilities: ' + $json.capabilitiesUnknown.join(',') });\nif (m.capabilityRiskClass && !['low','moderate','high','critical'].includes(m.capabilityRiskClass)) {\n  issues.push({ code: 'E020', message: 'invalid capabilityRiskClass' });\n}\nconst valid = issues.length === 0;\nreturn [{ json: { ...$json, stage: 'validation:result', valid, issues, validationFn: 'validateAddOnManifest' } }];"
+      },
+      "id": "node-validation",
+      "name": "✅ validation.ts (Validator)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-160, -260],
+      "notes": "validateAddOnManifest / assertValidAddOnManifest — deterministic validation gate."
+    },
+    {
+      "parameters": {
+        "jsCode": "// isolation.ts — buildWorkerKey, shouldRebindWorker, validateRuntimeIsolationForManifest\nconst m = $json.manifest;\nconst workerKey = (m.id || 'unknown') + '@' + (m.version || '0.0.0');\nconst rebind = ($json.issues || []).length > 0;\nreturn [{ json: { ...$json, stage: 'isolation:checked', workerKey, rebindWorker: rebind, isolationFn: 'validateRuntimeIsolationForManifest' } }];"
+      },
+      "id": "node-isolation",
+      "name": "🧪 isolation.ts (Worker Boundary)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-160, -80],
+      "notes": "buildWorkerKey / shouldRebindWorker / validateRuntimeIsolationForManifest."
+    },
+    {
+      "parameters": {
+        "jsCode": "// native-tools.ts — classifyAddOnToolName, isAddOnToolNameAllowed,\n// NATIVE_TOOL_CAPABILITIES, NATIVE_TOOL_RESERVED_LITERALS\nconst tools = (($json.manifest && $json.manifest.tools) || []);\nconst classified = tools.map(t => ({\n  name: t,\n  kind: t.startsWith('native.') ? 'native' : 'addon',\n  reserved: ['native.exec','native.fs.read','native.fs.write','native.net'].includes(t)\n}));\nreturn [{ json: { ...$json, stage: 'native-tools:classified', toolNames: classified } }];"
+      },
+      "id": "node-native-tools",
+      "name": "🛠 native-tools.ts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-160, 100],
+      "notes": "Distinguishes native host tools from add-on-declared tools."
+    },
+    {
+      "parameters": {
+        "jsCode": "// permission-diff.ts — diffAddOnManifest\n// Compares two manifest versions for capability delta.\nconst before = ($json.manifest && $json.manifest.__previous) || { capabilities: [] };\nconst after = $json.manifest;\nconst beforeSet = new Set(before.capabilities || []);\nconst afterSet = new Set(after.capabilities || []);\nconst added = [...afterSet].filter(c => !beforeSet.has(c));\nconst removed = [...beforeSet].filter(c => !afterSet.has(c));\nconst severity = added.some(c => ['storage.write','net.fetch','tools.invoke'].includes(c)) ? 'high' :\n                  added.length > 0 ? 'moderate' : 'low';\nreturn [{ json: { ...$json, stage: 'permission-diff:computed', delta: { added, removed, severity } } }];"
+      },
+      "id": "node-permission-diff",
+      "name": "Δ permission-diff.ts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-160, 280],
+      "notes": "diffAddOnManifest — capability delta between manifest versions."
+    },
+    {
+      "parameters": {
+        "jsCode": "// registry.ts — createAddOnRegistryEntry, createAddOnRegistrySnapshot,\n// detectRegistryIdCollisions\nconst entry = {\n  id: $json.manifest.id,\n  version: $json.manifest.version,\n  sdkVersion: $json.sdkVersion,\n  capabilities: $json.capabilitiesKnown,\n  riskClass: $json.manifest.capabilityRiskClass,\n  trustTier: $json.manifest.releaseTrustTier,\n  workerKey: $json.workerKey,\n  registeredAt: new Date().toISOString()\n};\nreturn [{ json: { ...$json, stage: 'registry:entry-created', registryEntry: entry } }];"
+      },
+      "id": "node-registry",
+      "name": "🗂 registry.ts (Snapshot Builder)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [120, -120],
+      "notes": "Combines manifests + installations into a registry snapshot."
+    },
+    {
+      "parameters": {
+        "jsCode": "// surface-routing.ts — createAddOnSurfaceDockRoutes, createAddOnRailMenus,\n// createRosHarnessMenu, createShellRailMenus\nconst routes = [\n  { id: 'dock.' + $json.manifest.id, kind: 'dock-tile', surface: 'addon-dock' },\n  { id: 'rail.' + $json.manifest.id, kind: 'rail-menu', surface: 'chat-rail' },\n  { id: 'harness.' + $json.manifest.id, kind: 'harness-menu', surface: 'ros-harness' }\n];\nreturn [{ json: { ...$json, stage: 'surface-routing:computed', routes, ROS_HARNESS_MENU_ID: 'ros.harness.root' } }];"
+      },
+      "id": "node-surface-routing",
+      "name": "🧭 surface-routing.ts (Dock + Rail)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [120, 80],
+      "notes": "Computes dock routes + rail menus for an enabled add-on set."
+    },
+    {
+      "parameters": {
+        "jsCode": "// architecture.ts — ROS vocabulary / GROUND_ZERO_INVARIANT\n// G0_HARNESS_TOOL_CATALOG, ROS_FUSED_CORE, ROS_SCOPING, railMenuKindForCategory\nconst vocabulary = {\n  fusedCore: ['allow','deny','gate','route','reflect','observe'],\n  scoping: ['context','manifest','capability','permission','trust','risk'],\n  invariants: ['GROUND_ZERO_INVARIANT', 'releaseTrustTier ∈ {developer,verified,approved}'],\n  railKinds: ['dock','rail','harness','settings','archive']\n};\nreturn [{ json: { ...$json, stage: 'architecture:vocab', vocabulary } }];"
+      },
+      "id": "node-architecture",
+      "name": "🏛 architecture.ts (Vocabulary)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [120, 280],
+      "notes": "Shared vocabulary: G0_INVARIANT, ROS_FUSED_CORE, ROS_SCOPING, G0_HARNESS_TOOL_CATALOG."
+    },
+    {
+      "parameters": {
+        "ruleDefinitions": {
+          "values": [
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+                "conditions": [
+                  { "id": "valid-check", "leftValue": "={{ $json.valid }}", "rightValue": true, "operator": { "type": "boolean", "operation": "true", "singleValue": true } }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "validation:passed"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+                "conditions": [
+                  { "id": "invalid-check", "leftValue": "={{ $json.valid }}", "rightValue": false, "operator": { "type": "boolean", "operation": "false", "singleValue": true } }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "validation:failed"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "switch-validation",
+      "name": "🔀 Validation Gate",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [80, -260],
+      "notes": "Splits flow: passed → registry; failed → diagnostics."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Out-of-SDK host/runtime (browser-first/host/* + src/core/*)\n// Per ADR-055 §7 — host retains all privilege enforcement.\nconst hostState = {\n  layer: 'runtime-host',\n  location: 'browser-first/host/ + src/core/',\n  enforces: ['capability grants', 'bridge', 'capability-token system'],\n  sdkRole: 'declarative-only — SDK is consumed, not invoked with privilege'\n};\nreturn [{ json: { ...$json, stage: 'host:consumes-sdk', host: hostState } }];"
+      },
+      "id": "node-host",
+      "name": "🖥 Host Runtime (out of SDK)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [360, -120],
+      "notes": "browser-first/host/* + src/core/* — runtime kernel that enforces capabilities. NOT in the SDK package."
+    },
+    {
+      "parameters": {
+        "jsCode": "// validation diagnostics — surfaces the issue list when manifest is invalid.\nreturn [{ json: { ...$json, stage: 'diagnostics', summary: 'Manifest rejected. See issues for detail.', issues: $json.issues } }];"
+      },
+      "id": "node-diagnostics",
+      "name": "⚠ Diagnostics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [360, -360],
+      "notes": "Visible when validation:failed branch fires."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ADR-056 reference add-ons — concrete consumers of the SDK\nconst reference = [\n  { id: 'addon.deepseek-harness', kind: 'local-service', bridgesTo: 'DeepSeek Harness Cordis kernel', adr: 'ADR-056 §3' },\n  { id: 'addon.agentzero',        kind: 'local-service', bridgesTo: 'Agent Zero Docker container runtime', adr: 'ADR-056 §3' }\n];\nreturn [{ json: { ...$json, stage: 'reference:addons', reference } }];"
+      },
+      "id": "node-reference-addons",
+      "name": "🔌 Reference Add-ons",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [600, -120],
+      "notes": "addon.deepseek-harness + addon.agentzero — concrete SDK consumers per ADR-056."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Final summary — visualizes the SDK pipeline output.\nconst summary = {\n  package: $json.packageName,\n  sdkVersion: $json.sdkVersion,\n  manifest: $json.manifest && $json.manifest.id,\n  valid: $json.valid,\n  capabilities: ($json.capabilitiesKnown || []),\n  registryEntry: $json.registryEntry,\n  routes: ($json.routes || []).map(r => r.kind),\n  delta: $json.delta,\n  stage: $json.stage\n};\nreturn [{ json: { summary, note: 'End-to-end SDK pipeline walk. Pure visualization — no SDK execution.' } }];"
+      },
+      "id": "node-summary",
+      "name": "🏁 Pipeline Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [840, -120],
+      "notes": "End-to-end view of one manifest through the SDK pipeline."
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            { "name": "package", "value": "={{ $json.summary.package }}" },
+            { "name": "manifest", "value": "={{ $json.summary.manifest }}" },
+            { "name": "valid", "value": "={{ $json.summary.valid }}" },
+            { "name": "capabilities", "value": "={{ $json.summary.capabilities.join(',') }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-set-summary",
+      "name": "📝 Normalize Summary Fields",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [1060, -120]
+    }
+  ],
+  "connections": {
+    "▶ Manual Trigger": {
+      "main": [[{ "node": "📦 Add-on Manifest", "type": "main", "index": 0 }]]
+    },
+    "📦 Add-on Manifest": {
+      "main": [
+        [
+          { "node": "📜 contracts.ts (Capability Model)", "type": "main", "index": 0 },
+          { "node": "✅ validation.ts (Validator)", "type": "main", "index": 0 },
+          { "node": "🧪 isolation.ts (Worker Boundary)", "type": "main", "index": 0 },
+          { "node": "🛠 native-tools.ts", "type": "main", "index": 0 },
+          { "node": "Δ permission-diff.ts", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "📜 contracts.ts (Capability Model)": {
+      "main": [[{ "node": "✅ validation.ts (Validator)", "type": "main", "index": 0 }]]
+    },
+    "✅ validation.ts (Validator)": {
+      "main": [[{ "node": "🔀 Validation Gate", "type": "main", "index": 0 }]]
+    },
+    "🧪 isolation.ts (Worker Boundary)": {
+      "main": [[{ "node": "🗂 registry.ts (Snapshot Builder)", "type": "main", "index": 0 }]]
+    },
+    "🛠 native-tools.ts": {
+      "main": [[{ "node": "🧭 surface-routing.ts (Dock + Rail)", "type": "main", "index": 0 }]]
+    },
+    "Δ permission-diff.ts": {
+      "main": [[{ "node": "🏛 architecture.ts (Vocabulary)", "type": "main", "index": 0 }]]
+    },
+    "🔀 Validation Gate": {
+      "main": [
+        [{ "node": "🗂 registry.ts (Snapshot Builder)", "type": "main", "index": 0 }],
+        [{ "node": "⚠ Diagnostics", "type": "main", "index": 0 }]
+      ]
+    },
+    "🗂 registry.ts (Snapshot Builder)": {
+      "main": [[{ "node": "🖥 Host Runtime (out of SDK)", "type": "main", "index": 0 }]]
+    },
+    "🧭 surface-routing.ts (Dock + Rail)": {
+      "main": [[{ "node": "🏛 architecture.ts (Vocabulary)", "type": "main", "index": 0 }]]
+    },
+    "🏛 architecture.ts (Vocabulary)": {
+      "main": [[{ "node": "🖥 Host Runtime (out of SDK)", "type": "main", "index": 0 }]]
+    },
+    "🖥 Host Runtime (out of SDK)": {
+      "main": [[{ "node": "🔌 Reference Add-ons", "type": "main", "index": 0 }]]
+    },
+    "🔌 Reference Add-ons": {
+      "main": [[{ "node": "🏁 Pipeline Summary", "type": "main", "index": 0 }]]
+    },
+    "🏁 Pipeline Summary": {
+      "main": [[{ "node": "📝 Normalize Summary Fields", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "resonant-sdk" },
+    { "name": "workbench" },
+    { "name": "visualization" }
+  ],
+  "active": false,
+  "versionId": "1",
+  "id": "resonant-addon-sdk-architecture",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "description": "Architecture / dataflow map of @resonantos/addon-sdk. Manual trigger walks one manifest through every public SDK module, the host runtime boundary, and the ADR-056 reference add-ons. Pure visualization — no live SDK execution."
+  }
+}

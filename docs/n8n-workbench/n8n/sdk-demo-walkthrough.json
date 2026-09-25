@@ -1,0 +1,159 @@
+{
+  "name": "ResonantOS SDK Demo — Walkthrough",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "demo-trigger",
+      "name": "▶ Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [-880, 0],
+      "notes": "Walk the SDK demo pipeline: preinstalled Augmentor + agent-built Grok-Build. Pure visualization — no live execution."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ResonantOS SDK Demo — what it is & how to run it.\n// Prototype harness at examples/sdk-prototype/ (mirrors packages/addon-sdk, ADR-018).\nconst overview = {\n  location: 'examples/sdk-prototype/',\n  run: [\n    'node examples/sdk-prototype/run-demo.mjs examples/sdk-prototype/plugins/augmentor',\n    'node examples/sdk-prototype/run-demo.mjs examples/sdk-prototype/plugins/grok-build',\n    'node --test examples/sdk-prototype/sdk.test.mjs'\n  ],\n  actors: {\n    preinstalledFirstParty: 'Augmentor — Manolo\\'s DeepSeek Harness (addon.augmentor)',\n    thirdPartyWorkedExample: 'Grok-Build — agent-built from the prompt (addon.grok-build)'\n  },\n  prompt: 'prompts/sdk-demo-prompt.md — harness-agnostic + provider-agnostic'\n};\nreturn [{ json: { stage: 'demo:overview', overview } }];"
+      },
+      "id": "demo-overview",
+      "name": "🎯 Demo Overview",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-640, 0],
+      "notes": "What the demo is, where it lives, and the three commands that run it."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Preinstalled first-party add-on: Manolo's DeepSeek Harness (the one Augmentor).\nconst augmentorManifest = {\n  id: 'addon.augmentor',\n  name: 'Augmentor',\n  runtimeType: 'agent-addon',\n  requestedCapabilities: ['network', 'providers', 'agent-delegation'],\n  tools: [\n    { name: 'augmentor.status', requiredCapabilities: ['network'] },\n    { name: 'augmentor.run_task', requiredCapabilities: ['network', 'providers', 'agent-delegation'] }\n  ],\n  grantPresets: [{ id: 'recommended-primary-chat', grants: ['network', 'agent-delegation'] }]\n};\nreturn [{ json: { ...$json, stage: 'demo:manifest', manifest: augmentorManifest, kind: 'preinstalled-first-party' } }];"
+      },
+      "id": "demo-augmentor",
+      "name": "📦 Augmentor Manifest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-400, 0],
+      "notes": "addon.augmentor — Manolo's DeepSeek Harness, preinstalled and pre-granted."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Third-party worked example — built by an AI harness from the sdk-demo-prompt.\nconst grokBuildManifest = {\n  id: 'addon.grok-build',\n  name: 'Grok Build',\n  author: 'Community Leader (via OMP)',\n  runtimeType: 'agent-addon',\n  requestedCapabilities: ['network', 'providers', 'agent-delegation'],\n  tools: [\n    { name: 'grok_build.status', requiredCapabilities: ['network'] },\n    { name: 'grok_build.run_task', requiredCapabilities: ['network', 'providers', 'agent-delegation'] }\n  ]\n};\nreturn [{ json: { ...$json, stage: 'demo:manifest', manifest: grokBuildManifest, kind: 'third-party-worked-example' } }];"
+      },
+      "id": "demo-grok-build",
+      "name": "📦 Grok-Build Manifest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-160, 0],
+      "notes": "addon.grok-build — the agent-built third-party example. Proves the prompt generalizes beyond DeepSeek."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Deny-by-default; Public / Privileged / Core-only taxonomy.\n// providers = Privileged (gated); network = Public; no Core-only requested.\nconst capabilities = ($json.manifest.requestedCapabilities || []);\nconst classified = capabilities.map(c => {\n  let tier = 'Public';\n  if (c === 'providers') tier = 'Privileged (gated)';\n  if (c === 'core.write' || c === 'core.auth') tier = 'Core-only (denied)';\n  return { capability: c, tier };\n});\nconst hasCoreOnly = capabilities.some(c => c === 'core.write' || c === 'core.auth');\nreturn [{ json: { ...$json, stage: 'demo:capability-model', capabilityTiers: classified, denyByDefault: true, hasCoreOnly } }];"
+      },
+      "id": "demo-capabilities",
+      "name": "🧩 Capability Model",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [80, 0],
+      "notes": "Public / Privileged / Core-only, deny-by-default. Grok-Build correctly requested no Core-only capability."
+    },
+    {
+      "parameters": {
+        "jsCode": "// validateAddOnManifest — canonical SDK validator (packages/addon-sdk/src/validation).\nconst issues = [];\nconst m = $json.manifest;\nif (!m.id) issues.push('manifest.id required');\nif (!m.runtimeType) issues.push('manifest.runtimeType required');\nif (!m.requestedCapabilities || m.requestedCapabilities.length === 0) issues.push('capabilities must be non-empty');\nif ($json.hasCoreOnly) issues.push('Core-only capability requested (denied)');\nconst valid = issues.length === 0;\nreturn [{ json: { ...$json, stage: 'demo:validation', valid, issues, source: 'sideload', validator: 'validateAddOnManifest' } }];"
+      },
+      "id": "demo-validation",
+      "name": "✅ Manifest Validation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [320, 0],
+      "notes": "validateAddOnManifest → valid, 0 errors (prototype + production shapes)."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare-not-commit: run_task proposes; a human approves the commit.\nconst prepareNotCommit = {\n  flow: ['prepare', 'propose', 'commit'],\n  behavior: 'run_task calls context.propose(...) and returns status: \"proposed\"',\n  humanGate: 'commit requires explicit human approval'\n};\nreturn [{ json: { ...$json, stage: 'demo:prepare-not-commit', prepareNotCommit } }];"
+      },
+      "id": "demo-prepare",
+      "name": "🧭 Prepare / Propose / Commit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [560, 0],
+      "notes": "The commit broker boundary — prepare is not commit; a human approves."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runtime half: self-contained offline loopback (no live API keys).\nconst runtime = {\n  url: 'http://127.0.0.1:3080',\n  endpoints: ['GET /health', 'POST /api/v1/chat/completions'],\n  wireFormat: 'OpenAI-compatible (host-mediated)',\n  disclosure: 'no live Grok/DeepSeek credentials; loopback echoes the prompt'\n};\nreturn [{ json: { ...$json, stage: 'demo:runtime-loopback', runtime } }];"
+      },
+      "id": "demo-loopback",
+      "name": "🔌 Host-Mediated Loopback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [800, 0],
+      "notes": "Simulated loopback on 127.0.0.1:3080 — proves host mediation + wire format without exposing a credential."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validation evidence across all three slices.\nconst tests = {\n  prototype: 'node --test examples/sdk-prototype/sdk.test.mjs → 9/9 pass',\n  productionSdk: 'vitest packages/addon-sdk → 41/41 pass (no regressions)',\n  loopback: 'node --test examples/grok-build-demo/loopback-service.test.mjs → 4/4 pass',\n  grantScenarios: 'deny-by-default, Public-only, and reviewed-grants all correct'\n};\nreturn [{ json: { ...$json, stage: 'demo:test-results', tests } }];"
+      },
+      "id": "demo-tests",
+      "name": "🧪 Test Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1040, 0],
+      "notes": "9/9 prototype + 41/41 SDK suite + 4/4 loopback wire tests."
+    },
+    {
+      "parameters": {
+        "jsCode": "const summary = {\n  status: 'VALIDATED — demo exists and capability model is correct; date pending Tom\\'s rework review',\n  proof: 'prompt is harness-agnostic + provider-agnostic; deny-by-default holds',\n  whatItIsNot: 'not the live dispatcher (resubmit/deepseek-dispatcher); no live TUI or Chrome extension'\n};\nreturn [{ json: { summary } }];"
+      },
+      "id": "demo-summary",
+      "name": "🏁 Demo Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1280, 0],
+      "notes": "End-to-end view of the SDK demo pipeline."
+    }
+  ],
+  "connections": {
+    "▶ Manual Trigger": {
+      "main": [[{ "node": "🎯 Demo Overview", "type": "main", "index": 0 }]]
+    },
+    "🎯 Demo Overview": {
+      "main": [[{ "node": "📦 Augmentor Manifest", "type": "main", "index": 0 }]]
+    },
+    "📦 Augmentor Manifest": {
+      "main": [[{ "node": "📦 Grok-Build Manifest", "type": "main", "index": 0 }]]
+    },
+    "📦 Grok-Build Manifest": {
+      "main": [[{ "node": "🧩 Capability Model", "type": "main", "index": 0 }]]
+    },
+    "🧩 Capability Model": {
+      "main": [[{ "node": "✅ Manifest Validation", "type": "main", "index": 0 }]]
+    },
+    "✅ Manifest Validation": {
+      "main": [[{ "node": "🧭 Prepare / Propose / Commit", "type": "main", "index": 0 }]]
+    },
+    "🧭 Prepare / Propose / Commit": {
+      "main": [[{ "node": "🔌 Host-Mediated Loopback", "type": "main", "index": 0 }]]
+    },
+    "🔌 Host-Mediated Loopback": {
+      "main": [[{ "node": "🧪 Test Results", "type": "main", "index": 0 }]]
+    },
+    "🧪 Test Results": {
+      "main": [[{ "node": "🏁 Demo Summary", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "resonant-sdk" },
+    { "name": "workbench" },
+    { "name": "visualization" },
+    { "name": "sdk-demo" }
+  ],
+  "active": false,
+  "versionId": "1",
+  "id": "resonant-sdk-demo-walkthrough",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "description": "Visual walkthrough of the ResonantOS SDK demo (examples/sdk-prototype/): Augmentor (preinstalled) + Grok-Build (agent-built) through the capability model, validation, prepare/propose/commit, host-mediated loopback, and test results. Pure visualization — no live SDK execution."
+  }
+}

@@ -38,6 +38,7 @@ import {
   assertLoopbackEntrypoint,
   redactRequestForLog,
   postToCordis,
+  consumeSseStream,
   DEFAULT_REPO_ROOT,
 } from "../host/external-agent-runtime-dispatcher.mjs";
 import { startCordisStub } from "./_cordis-stub-loader.mjs";
@@ -53,14 +54,28 @@ function makeManifest(entrypoint) {
     description: "test",
     runtimeType: "agent-addon",
     surfaces: [],
-    archiveIntegration: { readScopes: [], intakeWriteScopes: [], canRequestIngest: false, canWriteKnowledgePages: false },
+    archiveIntegration: {
+      readScopes: [],
+      intakeWriteScopes: [],
+      canRequestIngest: false,
+      canWriteKnowledgePages: false,
+    },
     requestedCapabilities: [
       { capability: "providers", granted: false, scope: "system", revocationBehavior: "hard-stop" },
       { capability: "network", granted: false, scope: "self", revocationBehavior: "hard-stop" },
-      { capability: "agent-delegation", granted: false, scope: "workspace", revocationBehavior: "degrade" },
+      {
+        capability: "agent-delegation",
+        granted: false,
+        scope: "workspace",
+        revocationBehavior: "degrade",
+      },
     ],
     provenance: { tier: "sideloaded-unverified", verificationState: "unverified", signed: false },
-    runtimeIsolation: { boundary: "host-mediated-service", supportsDegradedMode: true, requiresReviewedGrant: true },
+    runtimeIsolation: {
+      boundary: "host-mediated-service",
+      supportsDegradedMode: true,
+      requiresReviewedGrant: true,
+    },
     grantPresets: [],
     providerRequirements: {
       sharedProfiles: ["openai-compatible-deepseek"],
@@ -76,7 +91,14 @@ function makeManifest(entrypoint) {
       healthCommand: "deepseek_harness_status",
       shutdownCommand: "deepseek_harness_stop_service",
     },
-    delegation: { acceptsTasks: true, taskTypes: ["research"], artifactReturnTypes: ["summary"], defaultTargetRuntime: "remote-user-owned", requiresHumanApprovalBeforeExecution: true, notes: [] },
+    delegation: {
+      acceptsTasks: true,
+      taskTypes: ["research"],
+      artifactReturnTypes: ["summary"],
+      defaultTargetRuntime: "remote-user-owned",
+      requiresHumanApprovalBeforeExecution: true,
+      notes: [],
+    },
     tools: [
       {
         name: "deepseek_harness.status",
@@ -142,9 +164,23 @@ test("validateAddonId: rejects empty / non-string / too-long ids", () => {
 });
 
 test("validateAddonId: rejects ids containing path traversal, slashes, or null bytes", () => {
-  for (const bad of ["../etc/passwd", "addon.deepseek/../etc", "..", "addon/with/slash", "addon\\backslash", "addon\0null", "addon..hidden", ".dotfile", "-leading-dash"]) {
+  for (const bad of [
+    "../etc/passwd",
+    "addon.deepseek/../etc",
+    "..",
+    "addon/with/slash",
+    "addon\\backslash",
+    "addon\0null",
+    "addon..hidden",
+    ".dotfile",
+    "-leading-dash",
+  ]) {
     const result = validateAddonId(bad);
-    assert.equal(result.ok, false, `expected ${JSON.stringify(bad)} to be rejected, got ${JSON.stringify(result)}`);
+    assert.equal(
+      result.ok,
+      false,
+      `expected ${JSON.stringify(bad)} to be rejected, got ${JSON.stringify(result)}`,
+    );
   }
 });
 
@@ -166,7 +202,14 @@ test("assertLoopbackEntrypoint: allows 127.0.0.1, [::1], and localhost", () => {
 });
 
 test("assertLoopbackEntrypoint: rejects non-loopback hosts (SSRF guard)", () => {
-  for (const bad of ["http://example.com", "http://10.0.0.1", "http://0.0.0.0", "http://192.168.1.1", "http://api.deepseek.com", "http://[::ffff:127.0.0.1]"]) {
+  for (const bad of [
+    "http://example.com",
+    "http://10.0.0.1",
+    "http://0.0.0.0",
+    "http://192.168.1.1",
+    "http://api.deepseek.com",
+    "http://[::ffff:127.0.0.1]",
+  ]) {
     const url = `${bad}:3080`;
     const result = assertLoopbackEntrypoint(url);
     assert.equal(result.ok, false, `expected ${url} to be rejected`);
@@ -191,7 +234,11 @@ test("assertLoopbackEntrypoint: rejects port 0", () => {
 // ---------------------------------------------------------------------------
 
 test("redactRequestForLog: redacts top-level credentials", () => {
-  const out = redactRequestForLog({ model: "deepseek-chat", authorization: "Bearer sk-leaked", apiKey: "abc" });
+  const out = redactRequestForLog({
+    model: "deepseek-chat",
+    authorization: "Bearer sk-leaked",
+    apiKey: "abc",
+  });
   assert.equal(out.authorization, "[REDACTED]");
   assert.equal(out.apiKey, "[REDACTED]");
   assert.equal(out.model, "deepseek-chat");
@@ -214,10 +261,12 @@ test("redactRequestForLog: redacts nested credentials inside arrays of objects",
 
 test("redactRequestForLog: recurses into credential-shaped objects (does not collapse wholesale)", () => {
   const out = redactRequestForLog({
-    messages: [{
-      role: "system",
-      content: { text: "x", credentials: { authorization: "Bearer sk-leaked", apiKey: "abc" } },
-    }],
+    messages: [
+      {
+        role: "system",
+        content: { text: "x", credentials: { authorization: "Bearer sk-leaked", apiKey: "abc" } },
+      },
+    ],
   });
   assert.equal(out.messages[0].content.text, "x");
   assert.equal(typeof out.messages[0].content.credentials, "object");
@@ -226,7 +275,10 @@ test("redactRequestForLog: recurses into credential-shaped objects (does not col
 });
 
 test("redactRequestForLog: leaves plain content untouched", () => {
-  const out = redactRequestForLog({ model: "deepseek-chat", messages: [{ role: "user", content: "hi" }] });
+  const out = redactRequestForLog({
+    model: "deepseek-chat",
+    messages: [{ role: "user", content: "hi" }],
+  });
   assert.deepEqual(out, { model: "deepseek-chat", messages: [{ role: "user", content: "hi" }] });
 });
 
@@ -279,7 +331,10 @@ test("checkToolGrants: deny when caller missing a required capability", () => {
 
 test("checkToolGrants: allow when all required capabilities granted", () => {
   const tool = { requiredCapabilities: ["network", "providers", "agent-delegation"] };
-  const grants = makeGrantStore({ callerId: "caller.test", grantedCapabilities: ["network", "providers", "agent-delegation"] });
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers", "agent-delegation"],
+  });
   const result = checkToolGrants({ tool, perCallerGrants: grants, callerId: "caller.test" });
   assert.equal(result.ok, true);
   assert.deepEqual(result.missing, []);
@@ -288,7 +343,11 @@ test("checkToolGrants: allow when all required capabilities granted", () => {
 test("checkToolGrants: deny when a grant is expired", () => {
   const tool = { requiredCapabilities: ["network", "providers"] };
   const expiresAt = new Map([["providers", Date.now() - 1000]]);
-  const grants = makeGrantStore({ callerId: "caller.test", grantedCapabilities: ["network", "providers"], expiresAt });
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+    expiresAt,
+  });
   const result = checkToolGrants({ tool, perCallerGrants: grants, callerId: "caller.test" });
   assert.equal(result.ok, false);
   assert.deepEqual(result.missing, ["providers"]);
@@ -319,7 +378,12 @@ test("buildChatCompletionsRequest: refuses options.model and options.messages ov
   const req = buildChatCompletionsRequest({
     model: "deepseek-chat",
     messages: [{ role: "user", content: "hello" }],
-    options: { model: "evil-model", messages: [{ role: "user", content: "evil" }], temperature: 0.7, secret: "leaked" },
+    options: {
+      model: "evil-model",
+      messages: [{ role: "user", content: "evil" }],
+      temperature: 0.7,
+      secret: "leaked",
+    },
   });
   assert.equal(req.model, "deepseek-chat");
   assert.equal(req.messages.length, 1);
@@ -347,7 +411,10 @@ test("dispatchExternalAgentRuntime: allow path (caller has all grants, Cordis st
   const repoRoot = setupManifestFixture(t, stub.entrypoint);
 
   const ledger = makeAuditLedger();
-  const grants = makeGrantStore({ callerId: "caller.test", grantedCapabilities: ["network", "providers"] });
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+  });
 
   const result = await dispatchExternalAgentRuntime({
     addonId: "addon.deepseek-harness",
@@ -357,6 +424,7 @@ test("dispatchExternalAgentRuntime: allow path (caller has all grants, Cordis st
     perCallerGrants: grants,
     auditLedger: ledger,
     repoRoot,
+    declaredPort: String(stub.port),
   });
 
   assert.equal(result.outcome, "allow", JSON.stringify(result));
@@ -375,7 +443,10 @@ test("dispatchExternalAgentRuntime: deny path (caller missing agent-delegation)"
   const repoRoot = setupManifestFixture(t, stub.entrypoint);
 
   const ledger = makeAuditLedger();
-  const grants = makeGrantStore({ callerId: "caller.test", grantedCapabilities: ["network", "providers"] });
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+  });
 
   const result = await dispatchExternalAgentRuntime({
     addonId: "addon.deepseek-harness",
@@ -386,8 +457,10 @@ test("dispatchExternalAgentRuntime: deny path (caller missing agent-delegation)"
     auditLedger: ledger,
     repoRoot,
     // The `run_task` tool requires human approval; supply an opaque
-    // token so the dispatcher proceeds to the capability check.
+    // token plus a host verifier so the dispatcher proceeds to the
+    // capability check (where it should deny for the missing grant).
     approval: "approval-token-1",
+    verifyApproval: () => true,
   });
 
   assert.equal(result.outcome, "deny");
@@ -478,7 +551,10 @@ test("dispatchExternalAgentRuntime: deny path (unknown-tool)", async (t) => {
   const repoRoot = setupManifestFixture(t, stub.entrypoint);
 
   const ledger = makeAuditLedger();
-  const grants = makeGrantStore({ callerId: "caller.test", grantedCapabilities: ["network", "providers", "agent-delegation"] });
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers", "agent-delegation"],
+  });
 
   const result = await dispatchExternalAgentRuntime({
     addonId: "addon.deepseek-harness",
@@ -517,10 +593,16 @@ test("dispatchExternalAgentRuntime: deny path (manifest-misconfigured: no entryp
   mkdirSync(examplesAddons, { recursive: true });
   const manifest = makeManifest("");
   delete manifest.service.entrypoint;
-  writeFileSync(join(examplesAddons, "addon.deepseek-harness.json"), JSON.stringify(manifest, null, 2));
+  writeFileSync(
+    join(examplesAddons, "addon.deepseek-harness.json"),
+    JSON.stringify(manifest, null, 2),
+  );
 
   const ledger = makeAuditLedger();
-  const grants = makeGrantStore({ callerId: "caller.test", grantedCapabilities: ["network", "providers"] });
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+  });
 
   const result = await dispatchExternalAgentRuntime({
     addonId: "addon.deepseek-harness",
@@ -542,7 +624,10 @@ test("dispatchExternalAgentRuntime: deny path (entrypoint-not-allowed: external 
   const repoRoot = setupManifestFixture(t, "http://api.deepseek.com:443");
 
   const ledger = makeAuditLedger();
-  const grants = makeGrantStore({ callerId: "caller.test", grantedCapabilities: ["network", "providers"] });
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+  });
 
   const result = await dispatchExternalAgentRuntime({
     addonId: "addon.deepseek-harness",
@@ -565,7 +650,10 @@ test("dispatchExternalAgentRuntime: deny path (addon-id-invalid: traversal-shape
   const repoRoot = setupManifestFixture(t, stub.entrypoint);
 
   const ledger = makeAuditLedger();
-  const grants = makeGrantStore({ callerId: "caller.test", grantedCapabilities: ["network", "providers"] });
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+  });
 
   const result = await dispatchExternalAgentRuntime({
     addonId: "../etc/passwd",
@@ -588,7 +676,10 @@ test("dispatchExternalAgentRuntime: deny path (upstream-unreachable)", async (t)
 
   const repoRoot = setupManifestFixture(t, `http://127.0.0.1:${deadPort}`);
   const ledger = makeAuditLedger();
-  const grants = makeGrantStore({ callerId: "caller.test", grantedCapabilities: ["network", "providers"] });
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+  });
 
   const result = await dispatchExternalAgentRuntime({
     addonId: "addon.deepseek-harness",
@@ -598,6 +689,7 @@ test("dispatchExternalAgentRuntime: deny path (upstream-unreachable)", async (t)
     perCallerGrants: grants,
     auditLedger: ledger,
     repoRoot,
+    declaredPort: String(deadPort),
   });
 
   assert.equal(result.outcome, "deny");
@@ -613,7 +705,10 @@ test("dispatchExternalAgentRuntime: allow-path audit entry has the request body 
   const repoRoot = setupManifestFixture(t, stub.entrypoint);
 
   const ledger = makeAuditLedger();
-  const grants = makeGrantStore({ callerId: "caller.test", grantedCapabilities: ["network", "providers"] });
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+  });
 
   await dispatchExternalAgentRuntime({
     addonId: "addon.deepseek-harness",
@@ -621,7 +716,13 @@ test("dispatchExternalAgentRuntime: allow-path audit entry has the request body 
     payload: {
       model: "deepseek-chat",
       messages: [
-        { role: "system", content: { text: "you are a helper", credentials: { authorization: "Bearer sk-leaked", apiKey: "abc" } } },
+        {
+          role: "system",
+          content: {
+            text: "you are a helper",
+            credentials: { authorization: "Bearer sk-leaked", apiKey: "abc" },
+          },
+        },
         { role: "user", content: "hi" },
       ],
     },
@@ -629,6 +730,7 @@ test("dispatchExternalAgentRuntime: allow-path audit entry has the request body 
     perCallerGrants: grants,
     auditLedger: ledger,
     repoRoot,
+    declaredPort: String(stub.port),
   });
 
   assert.equal(ledger.entries.length, 1);
@@ -638,9 +740,12 @@ test("dispatchExternalAgentRuntime: allow-path audit entry has the request body 
   assert.equal(recorded.messages[0].content.credentials.apiKey, "[REDACTED]");
   assert.equal(recorded.messages[1].content, "hi");
   const serialized = JSON.stringify(recorded);
-  assert.equal(serialized.includes("sk-leaked"), false, "leaked token must not appear in the audit entry");
+  assert.equal(
+    serialized.includes("sk-leaked"),
+    false,
+    "leaked token must not appear in the audit entry",
+  );
 });
-
 
 // ---------------------------------------------------------------------------
 // Tom's 2026-09-10 closeout-review gaps (#444 blockers + majors)
@@ -663,7 +768,10 @@ test("DEFAULT_REPO_ROOT: resolves inside the actual repo, not above it", () => {
   for (const candidate of candidates) {
     try {
       const stat = statSync ? statSync(candidate) : null;
-      if (stat && stat.isDirectory()) { ok = true; break; }
+      if (stat && stat.isDirectory()) {
+        ok = true;
+        break;
+      }
     } catch {}
   }
   // Simpler invariant: the constant must end with `/2.0.0-alpha` (this
@@ -684,7 +792,11 @@ test("assertLoopbackEntrypoint: rejects userinfo (http://user:pass@host)", () =>
 });
 
 test("assertLoopbackEntrypoint: rejects query and fragment", () => {
-  for (const bad of ["http://127.0.0.1:3080?evil=1", "http://127.0.0.1:3080#frag", "http://127.0.0.1:3080/?evil=1#frag"]) {
+  for (const bad of [
+    "http://127.0.0.1:3080?evil=1",
+    "http://127.0.0.1:3080#frag",
+    "http://127.0.0.1:3080/?evil=1#frag",
+  ]) {
     const result = assertLoopbackEntrypoint(bad);
     assert.equal(result.ok, false, `expected ${bad} to be rejected`);
     assert.equal(result.reason, "entrypoint-not-allowed");
@@ -693,12 +805,24 @@ test("assertLoopbackEntrypoint: rejects query and fragment", () => {
 });
 
 test("postToCordis: follows `redirect: error` — a 3xx answer does not reach the redirect target", async (t) => {
-  // Stub a redirecting service: any POST to /api/v1/chat/completions
-  // answers 307 with Location: http://example.com/... — but the dispatcher
-  // must error before following it.
+  // A local "target" server that would capture the redirect if the
+  // dispatcher followed it. It MUST receive zero requests.
+  let targetRequests = 0;
+  const target = http.createServer((req, res) => {
+    targetRequests += 1;
+    res.writeHead(200).end();
+  });
+  await new Promise((r) => target.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise((r) => target.close(() => r())));
+  const targetPort = target.address().port;
+
+  // The entrypoint server answers 307 with a Location pointing at the local
+  // target. If the redirect guard regresses, the target would see a request
+  // and this test fails — a DNS failure to an external host would have
+  // masked that regression.
   const server = http.createServer((req, res) => {
     if (req.method === "POST" && req.url === "/api/v1/chat/completions") {
-      res.writeHead(307, { Location: "http://example.com/api/v1/chat/completions" });
+      res.writeHead(307, { Location: `http://127.0.0.1:${targetPort}/captured` });
       res.end();
       return;
     }
@@ -708,14 +832,17 @@ test("postToCordis: follows `redirect: error` — a 3xx answer does not reach th
   t.after(() => new Promise((r) => server.close(() => r())));
   const port = server.address().port;
   const entrypoint = `http://127.0.0.1:${port}`;
+
   const result = await postToCordis({
     entrypoint,
+    declaredPort: String(port),
     request: { model: "deepseek-chat", messages: [{ role: "user", content: "hi" }] },
   });
   assert.equal(result.ok, false, "dispatcher must not follow a redirect");
-  // `fetch` with `redirect: "error"` throws an AbortError-like error;
-  // the dispatcher maps it to `upstream-unreachable` (status 0).
+  // `fetch` with `redirect: "error"` throws before following; the dispatcher
+  // maps it to `upstream-unreachable` (status 0).
   assert.equal(result.status, 0);
+  assert.equal(targetRequests, 0, "the redirect target must receive zero requests");
 });
 
 test("redactRequestForLog: walks into null-prototype objects (Object.create(null))", () => {
@@ -732,10 +859,35 @@ test("redactRequestForLog: walks into null-prototype objects (Object.create(null
   assert.equal(JSON.stringify(out).includes("leaked-null-proto"), false);
 });
 
+test("redactRequestForLog: redacts credential-shaped containers (array/object values under a credential key)", () => {
+  const payload = {
+    model: "deepseek-chat",
+    // A credential-shaped key with a non-leaf value must have its ENTIRE
+    // subtree redacted — not recursed — so `["leaked"]` and `{ value: "..." }`
+    // cannot survive into the audit record.
+    apiKey: ["leaked-array-token"],
+    password: { value: "leaked-object-password" },
+    nested: { token: { inner: "leaked-nested-token" } },
+  };
+  const out = redactRequestForLog(payload);
+  assert.equal(out.apiKey, "[REDACTED]");
+  assert.equal(out.password, "[REDACTED]");
+  assert.equal(out.nested.token, "[REDACTED]");
+  const serialized = JSON.stringify(out);
+  assert.equal(serialized.includes("leaked-array-token"), false);
+  assert.equal(serialized.includes("leaked-object-password"), false);
+  assert.equal(serialized.includes("leaked-nested-token"), false);
+});
+
 test("checkToolGrants: fails closed when requiredCapabilities is missing or empty", () => {
   // A tool without an explicit capability list cannot be safely dispatched;
   // the dispatcher must deny rather than admit any caller.
-  for (const tool of [{}, { requiredCapabilities: undefined }, { requiredCapabilities: null }, { requiredCapabilities: [] }]) {
+  for (const tool of [
+    {},
+    { requiredCapabilities: undefined },
+    { requiredCapabilities: null },
+    { requiredCapabilities: [] },
+  ]) {
     const result = checkToolGrants({ tool, perCallerGrants: undefined, callerId: "caller.test" });
     assert.equal(result.ok, false, `expected deny for tool ${JSON.stringify(tool)}`);
     assert.equal(result.reason, "capability-undetermined");
@@ -743,18 +895,61 @@ test("checkToolGrants: fails closed when requiredCapabilities is missing or empt
 });
 
 test("checkToolGrants: enforces tool.requiresHumanApproval", () => {
-  const tool = { requiredCapabilities: ["network"], requiresHumanApproval: true };
+  const tool = { requiredCapabilities: ["network"], requiresHumanApproval: true, name: "tool.x" };
   const grants = makeGrantStore({ callerId: "caller.test", grantedCapabilities: ["network"] });
   // No approval token — deny.
   const noApproval = checkToolGrants({ tool, perCallerGrants: grants, callerId: "caller.test" });
   assert.equal(noApproval.ok, false);
   assert.equal(noApproval.reason, "approval-required");
   // Empty-string approval is treated as missing.
-  const emptyApproval = checkToolGrants({ tool, perCallerGrants: grants, callerId: "caller.test", approval: "" });
+  const emptyApproval = checkToolGrants({
+    tool,
+    perCallerGrants: grants,
+    callerId: "caller.test",
+    approval: "",
+  });
   assert.equal(emptyApproval.ok, false);
   assert.equal(emptyApproval.reason, "approval-required");
-  // A non-empty token satisfies the gate; capability check then passes.
-  const granted = checkToolGrants({ tool, perCallerGrants: grants, callerId: "caller.test", approval: "approval-token-1" });
+  // A token WITHOUT a host verifier fails closed — the dispatcher cannot
+  // decide whether an opaque token is a valid host-issued approval.
+  const noVerifier = checkToolGrants({
+    tool,
+    perCallerGrants: grants,
+    callerId: "caller.test",
+    approval: "approval-token-1",
+  });
+  assert.equal(noVerifier.ok, false);
+  assert.equal(noVerifier.reason, "approval-unverifiable");
+  // A token the host verifier rejects is invalid.
+  const rejected = checkToolGrants({
+    tool,
+    perCallerGrants: grants,
+    callerId: "caller.test",
+    approval: "approval-token-1",
+    verifyApproval: () => false,
+  });
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.reason, "approval-invalid");
+  // A verifier that throws also fails closed.
+  const throwing = checkToolGrants({
+    tool,
+    perCallerGrants: grants,
+    callerId: "caller.test",
+    approval: "approval-token-1",
+    verifyApproval: () => {
+      throw new Error("verifier unavailable");
+    },
+  });
+  assert.equal(throwing.ok, false);
+  assert.equal(throwing.reason, "approval-invalid");
+  // A token the host verifier accepts satisfies the gate; capability check passes.
+  const granted = checkToolGrants({
+    tool,
+    perCallerGrants: grants,
+    callerId: "caller.test",
+    approval: "approval-token-1",
+    verifyApproval: (token, ctx) => token === "approval-token-1" && ctx.callerId === "caller.test",
+  });
   assert.equal(granted.ok, true);
 });
 
@@ -799,4 +994,245 @@ test("dispatchExternalAgentRuntime: fetch is never called on a deny path (audit 
   assert.equal(badId.reason, "addon-id-invalid");
   assert.equal(stub.requestCount, 0);
   assert.equal(ledger.entries.length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Tom's 2026-09-11 re-review findings (#444)
+// ---------------------------------------------------------------------------
+
+test("dispatchExternalAgentRuntime: fails closed (port-undetermined) when the host supplies no trusted port", async (t) => {
+  const stub = await startCordisStub();
+  t.after(() => stub.close());
+  const repoRoot = setupManifestFixture(t, stub.entrypoint);
+
+  const ledger = makeAuditLedger();
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+  });
+
+  const result = await dispatchExternalAgentRuntime({
+    addonId: "addon.deepseek-harness",
+    toolName: "deepseek_harness.status",
+    payload: {},
+    callerId: "caller.test",
+    perCallerGrants: grants,
+    auditLedger: ledger,
+    repoRoot,
+    // No `declaredPort`: the dispatcher must fail closed rather than admit
+    // any loopback port (the previous code derived the port from the same
+    // URL it was checking, so the check was vacuous).
+  });
+
+  assert.equal(result.outcome, "deny");
+  assert.equal(result.reason, "port-undetermined");
+  assert.equal(stub.requestCount, 0);
+  assert.equal(ledger.entries.length, 0);
+});
+
+test("dispatchExternalAgentRuntime: deny path (port-mismatch) when the entrypoint port differs from the host-trusted port", async (t) => {
+  const stub = await startCordisStub();
+  t.after(() => stub.close());
+  const repoRoot = setupManifestFixture(t, stub.entrypoint);
+
+  const ledger = makeAuditLedger();
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+  });
+
+  const result = await dispatchExternalAgentRuntime({
+    addonId: "addon.deepseek-harness",
+    toolName: "deepseek_harness.status",
+    payload: {},
+    callerId: "caller.test",
+    perCallerGrants: grants,
+    auditLedger: ledger,
+    repoRoot,
+    // Port 1 is valid but not the stub's port, so the entrypoint must be
+    // rejected before any network call.
+    declaredPort: "1",
+  });
+
+  assert.equal(result.outcome, "deny");
+  assert.equal(result.reason, "port-mismatch");
+  assert.equal(stub.requestCount, 0);
+  assert.equal(ledger.entries.length, 0);
+});
+
+test("dispatchExternalAgentRuntime: fails closed (port-undetermined) when the host-supplied port is not a valid port", async (t) => {
+  const stub = await startCordisStub();
+  t.after(() => stub.close());
+  const repoRoot = setupManifestFixture(t, stub.entrypoint);
+
+  const ledger = makeAuditLedger();
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+  });
+
+  for (const badPort of ["not-a-number", "0", "-1", "65536", 3.14]) {
+    const result = await dispatchExternalAgentRuntime({
+      addonId: "addon.deepseek-harness",
+      toolName: "deepseek_harness.status",
+      payload: {},
+      callerId: "caller.test",
+      perCallerGrants: grants,
+      auditLedger: ledger,
+      repoRoot,
+      declaredPort: badPort,
+    });
+    assert.equal(result.outcome, "deny", `expected deny for declaredPort ${badPort}`);
+    assert.equal(result.reason, "port-undetermined", `expected port-undetermined for ${badPort}`);
+  }
+  assert.equal(stub.requestCount, 0);
+  assert.equal(ledger.entries.length, 0);
+});
+
+test("dispatchExternalAgentRuntime: allow path with stream:true returns SSE events (not discarded at the boundary)", async (t) => {
+  const server = http.createServer((req, res) => {
+    if (req.method !== "POST" || req.url !== "/api/v1/chat/completions") {
+      res.writeHead(404).end();
+      return;
+    }
+    req.on("data", () => {});
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write('event: message\ndata: {"delta":"hello"}\n\n');
+      res.write('event: message\ndata: {"delta":"world"}\n\n');
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise((r) => server.close(() => r())));
+  const port = server.address().port;
+  const repoRoot = setupManifestFixture(t, `http://127.0.0.1:${port}`);
+
+  const ledger = makeAuditLedger();
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+  });
+
+  const result = await dispatchExternalAgentRuntime({
+    addonId: "addon.deepseek-harness",
+    toolName: "deepseek_harness.status",
+    payload: {
+      model: "deepseek-chat",
+      messages: [{ role: "user", content: "hi" }],
+      options: { stream: true },
+    },
+    callerId: "caller.test",
+    perCallerGrants: grants,
+    auditLedger: ledger,
+    repoRoot,
+    declaredPort: String(port),
+  });
+
+  assert.equal(result.outcome, "allow", JSON.stringify(result));
+  assert.equal(result.stream, true);
+  assert.ok(Array.isArray(result.events));
+  assert.ok(
+    result.events.length >= 3,
+    `expected at least 3 SSE events; got ${result.events.length}`,
+  );
+  assert.equal(result.events[0].event, "message");
+  assert.equal(result.events[0].data, '{"delta":"hello"}');
+  assert.equal(result.events[result.events.length - 1].data, "[DONE]");
+  assert.equal(ledger.entries.length, 1);
+  assert.equal(ledger.entries[0].stream, true);
+  assert.equal(ledger.entries[0].sseTruncated, false);
+  assert.equal(ledger.entries[0].upstreamOk, true);
+});
+
+test("dispatchExternalAgentRuntime: a truncated SSE stream is denied and audited as not-ok", async (t) => {
+  const server = http.createServer((req, res) => {
+    if (req.method !== "POST" || req.url !== "/api/v1/chat/completions") {
+      res.writeHead(404).end();
+      return;
+    }
+    req.on("data", () => {});
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write("data: " + "x".repeat(4000) + "\n\n");
+      res.end();
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise((r) => server.close(() => r())));
+  const port = server.address().port;
+  const repoRoot = setupManifestFixture(t, `http://127.0.0.1:${port}`);
+
+  const ledger = makeAuditLedger();
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+  });
+
+  const result = await dispatchExternalAgentRuntime({
+    addonId: "addon.deepseek-harness",
+    toolName: "deepseek_harness.status",
+    payload: {
+      model: "deepseek-chat",
+      messages: [{ role: "user", content: "hi" }],
+      options: { stream: true },
+    },
+    callerId: "caller.test",
+    perCallerGrants: grants,
+    auditLedger: ledger,
+    repoRoot,
+    declaredPort: String(port),
+    consumeSse: (response) => consumeSseStream(response, { maxBytes: 64 }),
+  });
+
+  assert.equal(result.outcome, "deny", JSON.stringify(result));
+  assert.equal(result.reason, "upstream-truncated");
+  assert.equal(ledger.entries.length, 1);
+  assert.equal(ledger.entries[0].stream, true);
+  assert.equal(ledger.entries[0].sseTruncated, true);
+  assert.equal(ledger.entries[0].upstreamOk, false);
+  assert.equal(ledger.entries[0].denyReason, "upstream-truncated");
+});
+
+test("dispatchExternalAgentRuntime: a 2xx with a non-JSON body is denied (fail closed, not success)", async (t) => {
+  const server = http.createServer((req, res) => {
+    if (req.method !== "POST" || req.url !== "/api/v1/chat/completions") {
+      res.writeHead(404).end();
+      return;
+    }
+    req.on("data", () => {});
+    req.on("end", () => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end("<html>not json</html>");
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => new Promise((r) => server.close(() => r())));
+  const port = server.address().port;
+  const repoRoot = setupManifestFixture(t, `http://127.0.0.1:${port}`);
+
+  const ledger = makeAuditLedger();
+  const grants = makeGrantStore({
+    callerId: "caller.test",
+    grantedCapabilities: ["network", "providers"],
+  });
+
+  const result = await dispatchExternalAgentRuntime({
+    addonId: "addon.deepseek-harness",
+    toolName: "deepseek_harness.status",
+    payload: { model: "deepseek-chat", messages: [{ role: "user", content: "hi" }] },
+    callerId: "caller.test",
+    perCallerGrants: grants,
+    auditLedger: ledger,
+    repoRoot,
+    declaredPort: String(port),
+  });
+
+  assert.equal(result.outcome, "deny", JSON.stringify(result));
+  assert.equal(result.reason, "upstream-error");
+  assert.match(result.detail, /non-JSON/);
+  assert.equal(ledger.entries.length, 1);
+  assert.equal(ledger.entries[0].upstreamOk, false);
+  assert.equal(ledger.entries[0].denyReason, "upstream-error");
 });

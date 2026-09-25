@@ -1,0 +1,159 @@
+{
+  "name": "ResonantOS SDK — Buildout Status & Roadmap",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "status-trigger",
+      "name": "▶ Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [-880, 0],
+      "notes": "Click to walk the buildout status: what's already built, what's genuinely remaining, and the revision/phase/checkpoint roadmap."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ResonantOS SDK — buildout status & roadmap.\n// Source: docs/planning/03-master-implementation-plan.md (+ 00..06, daily protocol).\n// Re-baselined 26 weeks → ~12 weeks (2026-09-14 → 2026-12-04).\nconst summary = {\n  verdict: 'SDK architecture ~80-85% mature; community platform ~55-65%',\n  demo: 'exists + validated (9/9), demo date on hold pending Tom rework review',\n  scope: 'R1 in-scope; R2-R4 undecided (DAO/NFT/marketplace pending Tom)',\n  docs: 'docs/planning/00..06 + daily protocol'\n};\nreturn [{ json: { stage: 'status:summary', summary } }];"
+      },
+      "id": "status-summary",
+      "name": "🏁 Executive Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-640, 0],
+      "notes": "One-glance status: SDK core ~80-85% mature; community platform ~55-65%."
+    },
+    {
+      "parameters": {
+        "jsCode": "// §3.2 — already built (originally counted as \"to build\").\nconst built = [\n  'Add-on SDK V0 — packages/addon-sdk (#441): contracts, validation, registry, surface-routing (ADR-018)',\n  'Add-on manifest catalog — public/addons/*.json (Augmentor Chat, Hermes, OpenClaw, OpenCode, Living Archive...)',\n  'Add-on lifecycle — install/uninstall/disable, tombstone state (#180)',\n  'Delegation confinement — sandbox-exec on macOS, audited (#326)',\n  'Default-deny routes (#373)',\n  'Host-held credentials — session-only provider creds + provider fabric routing',\n  'Caller-attributed tokens — spiked (pre-rebase/spike/caller-attributed-tokens)',\n  'Browser field safety — content-field-safety.js (#451 unrecognised-controls-human-only)',\n  'Security/CI — workflow guards, drift checker, hygiene gate, secret scanning',\n  'Prototype SDK demo — examples/sdk-prototype/ (Augmentor + Grok-Build, 9/9)'\n];\nreturn [{ json: { ...$json, stage: 'status:already-built', built } }];"
+      },
+      "id": "status-built",
+      "name": "🟢 Already Built",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-400, 0],
+      "notes": "The plan originally counted these as \"to build\" — repo history shows they're already done."
+    },
+    {
+      "parameters": {
+        "jsCode": "// §3.3 — genuinely remaining work.\nconst remaining = [\n  { work: 'Explicit Public/Privileged/Core-only taxonomy + commit broker (prepare/propose/commit)', size: '~2-3 weeks' },\n  { work: 'Certification substrate + marketplace MVP', size: '~2-3 weeks' },\n  { work: 'DAO governance pilot (constitution + NFT testnet + integration)', size: '~4-6 weeks (gated)' },\n  { work: 'Kernel governance + hardening', size: '~2 weeks' }\n];\nreturn [{ json: { ...$json, stage: 'status:remaining', remaining } }];"
+      },
+      "id": "status-remaining",
+      "name": "🟡 Genuinely Remaining",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-160, 0],
+      "notes": "The real remaining scope — the prototype already proved the capability model."
+    },
+    {
+      "parameters": {
+        "jsCode": "// §3.4 — revision plan. R1 in-scope; R2-R4 undecided pending Tom's scope decision.\nconst revisions = [\n  { rev: 'R1 — SDK to production', focus: 'capability classes, caller attribution, commit broker, browser policy, Ground-0 recovery', phases: '0-5', window: 'Weeks 1-4 (~2026-10-09)', state: 'agreed in-scope' },\n  { rev: 'R2 — Governed distribution', focus: 'certification substrate + marketplace MVP', phases: '6-7', window: 'Weeks 4-6 (~2026-10-23)', state: 'undecided — scope pending' },\n  { rev: 'R3 — DAO governance pilot', focus: 'constitution, NFT testnet, governance-cert integration, marketplace pilot', phases: '8-11', window: 'Weeks 6-10 (~2026-11-20)', state: 'undecided — scope pending' },\n  { rev: 'R4 — Hardening', focus: 'kernel governance + production hardening', phases: '12-13', window: 'Weeks 10-12 (~2026-12-04)', state: 'undecided — scope pending' }\n];\nreturn [{ json: { ...$json, stage: 'status:revisions', revisions } }];"
+      },
+      "id": "status-revisions",
+      "name": "📅 Revisions R1–R4",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [80, 0],
+      "notes": "Only R1 is agreed in-scope; R2–R4 are undecided proposals pending Tom's scope decision."
+    },
+    {
+      "parameters": {
+        "jsCode": "// §4 — unified phase model (0-13) with build state.\nconst phases = [\n  { p: 0, name: 'Consolidate & secure', state: 'In progress' },\n  { p: 1, name: 'Lock Guardian architecture', state: 'In progress (ADR-038 merged; ADR-039/040 pending)' },\n  { p: 2, name: 'Reconstruct REF/SDK', state: 'Refinement (SDK at packages/addon-sdk)' },\n  { p: 3, name: 'Harden browser edge', state: 'Open (#451; classifier still open)' },\n  { p: 4, name: 'Credential & provenance', state: 'Refinement (host-held creds exist)' },\n  { p: 5, name: 'Ground-0 recovery proof', state: 'New' },\n  { p: 6, name: 'Certification substrate', state: 'Undecided (scope pending)' },\n  { p: 7, name: 'Marketplace registry', state: 'Undecided (scope pending)' },\n  { p: 8, name: 'DAO constitution', state: 'Undecided (scope pending)' },\n  { p: 9, name: 'Developer NFT prototype', state: 'Undecided (scope pending)' },\n  { p: 10, name: 'Governance-certification integration', state: 'Undecided (scope pending)' },\n  { p: 11, name: 'Marketplace pilot', state: 'Undecided (scope pending)' },\n  { p: 12, name: 'Kernel governance integration', state: 'New' },\n  { p: 13, name: 'Production hardening', state: 'New' }\n];\nreturn [{ json: { ...$json, stage: 'status:phases', phases } }];"
+      },
+      "id": "status-phases",
+      "name": "🧭 Phase Model 0–13",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [320, 0],
+      "notes": "Each phase's build state: In progress / Refinement / Open / New / Undecided."
+    },
+    {
+      "parameters": {
+        "jsCode": "// §6 — dated milestones with verifiable exit conditions.\nconst checkpoints = [\n  { cp: 'CP-0', date: '2026-09-25', exit: 'Fork resubmission clean; CI owns release path; prototype SDK demo committed' },\n  { cp: 'CP-1', date: '2026-10-02', exit: 'Ground-0 contract + Authority Plane ADRs ratified (ADR-038 decided)' },\n  { cp: 'CP-2', date: '2026-10-09', exit: 'R1 done — capability classes, caller attribution, commit broker, browser policy, Ground-0 recovery' },\n  { cp: 'CP-3', date: '2026-10-16', exit: 'Certification substrate enforces version/hash-bound trust (undecided)' },\n  { cp: 'CP-4', date: '2026-10-23', exit: 'R2 done — marketplace MVP verifies signatures/hashes/certification (undecided)' },\n  { cp: 'CP-5', date: '2026-11-06', exit: 'DAO constitution ratified (undecided)' },\n  { cp: 'CP-6', date: '2026-11-13', exit: 'Developer NFT prototype on testnet (undecided)' },\n  { cp: 'CP-7', date: '2026-11-20', exit: 'R3 done — governance-certification integration + marketplace pilot (undecided)' },\n  { cp: 'CP-8', date: '2026-11-27', exit: 'Kernel governance integration' },\n  { cp: 'CP-9', date: '2026-12-04', exit: 'R4 done — production hardening + playbooks + attack simulations' }\n];\nreturn [{ json: { ...$json, stage: 'status:checkpoints', checkpoints } }];"
+      },
+      "id": "status-checkpoints",
+      "name": "🚩 Checkpoints CP-0…CP-9",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [560, 0],
+      "notes": "Dated milestones from 2026-09-25 (CP-0) through 2026-12-04 (CP-9)."
+    },
+    {
+      "parameters": {
+        "jsCode": "// §7 — master checklist at re-baseline.\nconst done = [\n  'ADR-038 ratified (Guardian ADR)',\n  'Augmentor de-fusion boundary recorded (apps/augmentor)',\n  'Prototype SDK demo maintained for presentation (delivered 2026-09-16)'\n];\nconst todoByPhase = {\n  'P0 Consolidate': 'fork resubmission (#327-#331), malicious-file check, release bridge, npm redundancy',\n  'P1 Guardian': 'ratify ADR-039 (Ground-0) + ADR-040 (Authority Plane)',\n  'P2 REF/SDK': 'manifest contract, capability classes, caller attribution, prepare/propose/commit, sideload tests',\n  'P3 Browser edge': 'field classifier, BrowserActionPolicy, negative tests',\n  'P4 Credentials': 'host credential broker, provenance labels, untrusted-content policy',\n  'P5 Recovery': 'failure injection, rollback, Ground-0 proof',\n  'P6-P13': 'certification, marketplace, DAO/NFT, governance integration, kernel governance, hardening'\n};\nreturn [{ json: { ...$json, stage: 'status:checklist', done, todoByPhase } }];"
+      },
+      "id": "status-checklist",
+      "name": "✅ Master Checklist",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [800, 0],
+      "notes": "Done vs. to-do per phase. Most Phase 2-13 items remain open."
+    },
+    {
+      "parameters": {
+        "jsCode": "// §5 — critical path + parallel tracks.\nconst criticalPath = [\n  'R1 (finish mostly-built SDK)',\n  'R2 (certification + marketplace)',\n  'R3 (DAO governance pilot)',\n  'R4 (hardening)'\n];\nconst parallel = {\n  security: 'browser policy (P3) + credentials/provenance (P4) run alongside P2; P5 closes it',\n  governance: 'DAO constitution (P8) + NFT prototype (P9) alongside certification (P6/P7); P10 merges'\n};\nreturn [{ json: { ...$json, stage: 'status:critical-path', criticalPath, parallel } }];"
+      },
+      "id": "status-critical-path",
+      "name": "🎯 Critical Path",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1040, 0],
+      "notes": "R1 → R2 → R3 → R4, with security and governance tracks running in parallel."
+    },
+    {
+      "parameters": {
+        "jsCode": "const summary = {\n  headline: 'SDK core ~80-85% mature; community platform ~55-65%',\n  demo: 'validated (9/9 prototype, 41/41 SDK, 4/4 loopback) — date pending Tom rework review',\n  inScope: 'R1 (Weeks 1-4): finish capability classes, caller attribution, commit broker, browser policy, Ground-0 recovery',\n  pendingScope: 'R2-R4 (DAO/NFT/marketplace/hardening) — undecided',\n  nextCheckpoint: 'CP-0 by 2026-09-25 (fork resubmission clean + CI release path + demo committed)'\n};\nreturn [{ json: { summary } }];"
+      },
+      "id": "status-roadmap-summary",
+      "name": "📊 Status Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1280, 0],
+      "notes": "Where we are, what's next, and the first checkpoint."
+    }
+  ],
+  "connections": {
+    "▶ Manual Trigger": {
+      "main": [[{ "node": "🏁 Executive Summary", "type": "main", "index": 0 }]]
+    },
+    "🏁 Executive Summary": {
+      "main": [[{ "node": "🟢 Already Built", "type": "main", "index": 0 }]]
+    },
+    "🟢 Already Built": {
+      "main": [[{ "node": "🟡 Genuinely Remaining", "type": "main", "index": 0 }]]
+    },
+    "🟡 Genuinely Remaining": {
+      "main": [[{ "node": "📅 Revisions R1–R4", "type": "main", "index": 0 }]]
+    },
+    "📅 Revisions R1–R4": {
+      "main": [[{ "node": "🧭 Phase Model 0–13", "type": "main", "index": 0 }]]
+    },
+    "🧭 Phase Model 0–13": {
+      "main": [[{ "node": "🚩 Checkpoints CP-0…CP-9", "type": "main", "index": 0 }]]
+    },
+    "🚩 Checkpoints CP-0…CP-9": {
+      "main": [[{ "node": "✅ Master Checklist", "type": "main", "index": 0 }]]
+    },
+    "✅ Master Checklist": {
+      "main": [[{ "node": "🎯 Critical Path", "type": "main", "index": 0 }]]
+    },
+    "🎯 Critical Path": {
+      "main": [[{ "node": "📊 Status Summary", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "resonant-sdk" },
+    { "name": "workbench" },
+    { "name": "visualization" },
+    { "name": "roadmap" }
+  ],
+  "active": false,
+  "versionId": "1",
+  "id": "resonant-sdk-buildout-status",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "description": "Buildout status & roadmap of the ResonantOS SDK (from docs/planning/03-master-implementation-plan.md): already built, genuinely remaining, revisions R1-R4, phase model 0-13, checkpoints CP-0..CP-9, master checklist, and critical path. Pure visualization — no live execution."
+  }
+}
