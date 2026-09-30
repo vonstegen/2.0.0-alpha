@@ -60,7 +60,8 @@ Ground-0 must remain recoverable without:
   Harness);
 - any model, provider route, or network;
 - any optional add-on (chat, memory, browser, terminal, notes);
-- any marketplace, registry, certification service, DAO, or chain. None of
+- any external marketplace or distribution registry, certification service,
+  DAO, or chain. None of
   these is currently in scope; Ground-0 does not depend on them whether or not
   that scope is later adopted.
 
