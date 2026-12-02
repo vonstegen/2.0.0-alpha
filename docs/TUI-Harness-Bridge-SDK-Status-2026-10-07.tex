@@ -1,0 +1,276 @@
+% ResonantOS TUI Harness Add-ons — Status and Build Report
+% Status memorandum for Tom
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{accent}{HTML}{1F3864}
+\definecolor{rulecol}{HTML}{8496B0}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+
+\newcommand{\memohead}[4]{%
+  \begin{center}
+    {\LARGE\bfseries\color{accent} #1\par}
+    \vspace{4pt}
+    {\large #2\par}
+    \vspace{10pt}
+  \end{center}
+  {\color{rulecol}\hrule height 1pt}
+  \vspace{8pt}
+  \begin{tabularx}{\textwidth}{@{}>{\bfseries}l X@{}}
+    To:      & #3 \\[3pt]
+    From:    & #4 \\
+  \end{tabularx}
+  {\color{rulecol}\hrule height 0.4pt}
+  \vspace{12pt}
+}
+
+\begin{document}
+
+\memohead
+  {ResonantOS TUI Harness Add-ons --- Status and Build Report}
+  {Status memorandum \textbullet\ 7 October 2026}
+  {Tom}
+  {Andrew}
+
+\section*{Purpose and scope}
+
+This memorandum reports where the TUI harness add-on work stands and what is
+still being built. It covers three things and the SDK contract that binds them:
+
+\begin{enumerate}[leftmargin=1.5em, label=\textbf{\arabic*.}]
+  \item \textbf{TUI add-ons} --- harness add-ons (Pi, Grok Build) that declare a
+        terminal/TUI surface through the ROS SDK manifest;
+  \item \textbf{TUI harness integration} --- the host-mediated session chain that
+        actually runs the external CLI/TUI under ROS authority (credentials,
+        project/files/skills projection, process launch); and
+  \item \textbf{the Bridge} --- the authenticated loopback Node bridge whose host
+        services make that integration possible.
+\end{enumerate}
+
+``The native system'' throughout means the browser-first ResonantOS: the Chrome
+Manifest V3 extension plus the authenticated loopback Node bridge. Facts were
+read directly from the repository on 7 October 2026; the branch and evidence
+locations are recorded in Section~\ref{sec:verification}.
+
+\section*{Summary}
+
+Two first-class TUI harness add-ons now run end-to-end through the bridge under
+the ROS SDK: \textbf{Pi} (\texttt{pi-native-v1}) and \textbf{Grok Build}
+(\texttt{grok-native-v1}). Both are authored as declarative manifests --- no
+secrets, no granted authority --- classified as
+\texttt{harness/coding-agent}, discovered dynamically, installed, granted by
+consent, and run through one host-owned session chain: approved provider profile
+$\rightarrow$ session-only credential (env only, never argv) $\rightarrow$
+authorized project/files/skills projection $\rightarrow$ fixed-root process
+launch $\rightarrow$ a TUI rendered in a bridge-owned pseudo-TTY streamed to the
+browser over SSE.
+
+The live interactive Pi TUI is proven (real \texttt{pi} v0.74.2 over a
+host-owned PTY); the full credential chain is proven with shaped canaries for
+OpenRouter, MiniMax, and xAI; Grok Build is proven as a second harness with zero
+hard-coded tool-rail code. What remains is the qualification gate, the
+external-terminal path, and a small set of bounded follow-ups.
+
+\section{Background: the two surfaces and one seam}
+
+There are two answers to ``where does the TUI render?'', recorded as a product
+decision rather than a technical one:
+
+\begin{table}[h]
+  \centering
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{@{}l X X@{}}
+    \toprule
+    \textbf{Axis} & \textbf{External terminal (ADR-040)} & \textbf{Embedded browser TUI (this line)} \\
+    \midrule
+    Branch & \texttt{r-and-d/terminal-host-current-dev} & \texttt{feature/pi-testing-phase} \\
+    Where the harness runs & A separate app (iTerm2 / Ghostty / WezTerm / kitty) & A pseudo-TTY owned by the bridge, raw ANSI streamed to the browser over SSE \\
+    Adapter & 4-operation \texttt{TerminalHostAdapterContract} & \texttt{startSession()} on a native session service \\
+    Session model & \texttt{RosTerminalSession} state machine & parallel \texttt{pi-native} session \\
+    Events & structured harness + terminal telemetry events & raw ANSI over SSE (\texttt{observation} fidelity) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The two terminal/TUI surfaces.}
+\end{table}
+
+\textbf{Surface decision (working note, 2026-10-04):} external-first. The
+embedded browser TUI is a deferred peer surface, not a prerequisite; Step~4
+(\texttt{launchBootstrap} env wiring) and Step~5 (TH-6 Pi attach) are scoped to
+the external terminal. Choosing external does not foreclose embedded --- the seam
+is terminal-agnostic by construction.
+
+\textbf{The seam} is the authorized \emph{session environment} --- project root,
+files, skills, credential env name, and granted capabilities --- produced by
+ADR-041--044 and consumed identically by either surface.
+
+\section{How a harness add-on connects through the Bridge}
+
+\begin{table}[h]
+  \centering
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{@{}l l X@{}}
+    \toprule
+    \textbf{Stage} & \textbf{Owner} & \textbf{What happens} \\
+    \midrule
+    Manifest & SDK (author) & Declarative \texttt{AddOnManifest}: classification, \texttt{agentRuntime}, \texttt{harnessResources}, \texttt{requestedCapabilities} (all \texttt{granted: false}) \\
+    Validate + classify & SDK & \texttt{validateAddOnManifest} + category registry (six orthogonal dimensions) \\
+    Discover + install & Bridge & Host-owned registry installs the add-on; install grants nothing \\
+    Grant & Bridge & \texttt{setGrants} requires explicit consent; host records \texttt{grantedCapabilities} \\
+    Provider profile & Bridge & Host resolves an approved profile; credential derived from Settings $\rightarrow$ Providers (session-only) \\
+    Resource request $\rightarrow$ projection & Bridge & \texttt{harnessResources} requests become a bounded session projection (requested $\cap$ granted) with an authoritative host root \\
+    Session environment & Bridge & Child env built; credential crosses \emph{only} as a scoped env var (e.g.\ \texttt{OPENROUTER\_API\_KEY}, \texttt{XAI\_API\_KEY}) \\
+    Process launch & Bridge & Fixed-install-root executable (never ambient \texttt{PATH}), direct exec, no shell for the TUI \\
+    Surface & Bridge & Same projected env reaches the embedded PTY (SSE) or the external terminal (\texttt{ros-session attach}) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The bridge-mediated lifecycle from manifest to running TUI.}
+\end{table}
+
+The native credential chain, as written in
+\path{browser-first/host/grok-native-credential-adapter.mjs}:
+
+\begin{quote}\small
+  addon identity $\rightarrow$ approved provider profile $\rightarrow$
+  host-derived protocol gate $\rightarrow$ host-owned identity mapping
+  $\rightarrow$ host-owned env var $\rightarrow$ approved executable
+  $\rightarrow$ selected model $\rightarrow$ authorized Project/Files projection
+  (host-wired consume $\rightarrow$ cwd) $\rightarrow$ authorize (binding + grant,
+  host-wired) $\rightarrow$ secret-free argv + env.
+\end{quote}
+
+The load-bearing invariant is that these three are distinct and never conflated:
+
+\begin{quote}\small
+  \textbf{Resource request $\neq$ capability grant $\neq$ session projection.}
+\end{quote}
+
+A manifest \emph{requests} possible consumption; the host \emph{grants} authority
+through existing \texttt{CapabilityGrant} records; a session \emph{projection} is
+the bounded, session-bound material (where, which operations, for this session)
+derived from request + grant + an authoritative host root, and it can never widen
+the grant.
+
+\section{The ROS SDK surface}
+
+The author-facing contract is \path{packages/addon-sdk/}, declarative-only and
+not yet published to npm:
+
+\begin{table}[h]
+  \centering
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{@{}l X@{}}
+    \toprule
+    \textbf{File} & \textbf{Responsibility} \\
+    \midrule
+    \texttt{src/contracts.ts} & \texttt{AddOnSdkManifest}, capabilities, service protocols \\
+    \texttt{src/validation.ts} & \texttt{validateAddOnManifest} / \texttt{assertValidAddOnManifest} \\
+    \texttt{src/category-registry.ts} & classification/category registry (dynamic discovery) \\
+    \texttt{src/harness-resources.ts} & the ADR-042 resource-request contract \\
+    \texttt{src/registry.ts}, \texttt{src/surface-routing.ts} & registry entry + surface routing \\
+    \bottomrule
+  \end{tabularx}
+  \caption{The author-facing SDK package.}
+\end{table}
+
+The two reference harness manifests are
+\path{examples/addons/pi-harness.json} and \path{examples/addons/grok-build.json}.
+The Grok manifest states the posture directly: \emph{``This manifest grants no
+authority and carries no secret.''}
+
+\section{What is done}
+
+\begin{table}[h]
+  \centering
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{@{}l l X@{}}
+    \toprule
+    \textbf{Item} & \textbf{Status} & \textbf{Evidence} \\
+    \midrule
+    Phase 2A --- resource-request contract & Done & ADR-042; \texttt{src/harness-resources.ts} \\
+    Phase 2B --- Project + Files projection & Done & ADR-043; \texttt{harness-resource-projection.mjs} \\
+    Phase 2B.1 --- operation-level revocation & Done & \texttt{harness-resource-projection.mjs} \texttt{consume()} \\
+    Phase 2C --- Skills projection & Done & ADR-044; \texttt{harness-skills-projection.mjs} \\
+    Interactive Pi TUI session & Proven live & \texttt{pi} v0.74.2 over a host-owned PTY; 21 raw-ANSI SSE frames; SIGTERM + dispose \\
+    Full credential chain & Proven (canary) & OpenRouter \texttt{401 User not found.}; MiniMax \texttt{401 authentication\_error}; xAI \texttt{400 Incorrect API key} \\
+    Grok Build as a second harness & Proven live & \texttt{grok-native-v1}; official Grok CLI v1.0.34 \\
+    Dynamic discovery for a second add-on & Proven live & both Pi and Grok Build panels render with zero hard-coded ids \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Completed and proven work as of 7 October 2026.}
+\end{table}
+
+\section{What is still being worked on}
+
+\begin{table}[h]
+  \centering
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{@{}l X@{}}
+    \toprule
+    \textbf{Item} & \textbf{Remaining work} \\
+    \midrule
+    Phase 2G qualification gate & Mapped, not yet executed: trusted-install identity (R1), admin-revoke intent (R2), upstream-unavailable fail-closed (R3), Xvfb/headed-Chromium acceptance (R4), revocation fencing and cross-harness isolation (CP-B1.3 A--F), plus the docs/root gate, security regression, and ancestry check \\
+    External-terminal path & Step 4 (\texttt{launchBootstrap} env wiring into the adopted external terminal via \texttt{ros-session attach}) then Step 5 (TH-6 Pi attach, end-to-end) \\
+    Embedded TUI (deferred) & Fold the \texttt{pi-native} session into \texttt{RosTerminalSession} as the single authority; bring raw ANSI into the structured-event world as \texttt{observation} fidelity \\
+    GROK\_HOME binding & Add a launch-script invariant test so a one-sided \texttt{credentialBinding} rename cannot break the authorize gate silently \\
+    Headless chat surface & Grok \texttt{-p --output-format streaming-json} (ACP NDJSON) for a non-TUI chat adapter once the bridge has a generic chat route \\
+    Seam placement & Carry ADR-041--044 + \texttt{harness-resources.ts} into the shared branch (or make pi-phase2 the authority) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Open and in-progress work.}
+\end{table}
+
+\section{Decisions and inputs needed}
+
+\begin{enumerate}[leftmargin=1.5em, label=\textbf{\arabic*.}]
+  \item \textbf{External vs embedded terminal.} Confirm external-first stands, and
+        whether the embedded browser TUI is a peer surface or superseded.
+  \item \textbf{Session-model unification.} Confirm \texttt{RosTerminalSession}
+        becomes the single authority record; the pi-native session service should
+        write to it rather than keep a parallel concept.
+  \item \textbf{Seam placement.} Confirm how ADR-041--044 and
+        \texttt{harness-resources.ts} move to the shared branch.
+  \item \textbf{ADR renumbering.} The Ground-0 / Authority-Plane ADRs have been
+        renumbered to 048/049 (PR \#462); confirm the harness/terminal-host
+        039--047 numbering is the line that stands on \texttt{dev}.
+  \item \textbf{Qualification priority.} Confirm whether Phase 2G or the
+        external-terminal Step 4/5 is the next gate.
+\end{enumerate}
+
+\section{Verification note}\label{sec:verification}
+
+All facts were read directly from the repository on 7 October 2026:
+
+\begin{itemize}[leftmargin=1.5em]
+  \item TUI harness work: worktree \texttt{pi-phase2}, branch
+        \texttt{feature/pi-testing-phase}; external-terminal work: worktree
+        \texttt{2.0.0-alpha}, branch \texttt{r-and-d/terminal-host-current-dev}.
+  \item Phase status and roadmap from
+        \path{docs/architecture/PI-NATIVE-PHASE-2-ROADMAP.md} and
+        \path{docs/architecture/PI-NATIVE-TESTING-PHASE-LIVE-FINDINGS.md}.
+  \item Contracts from ADR-039--044 in \path{docs/architecture/}; SDK surface from
+        \path{packages/addon-sdk/src/}; host services from
+        \path{browser-first/host/}.
+\end{itemize}
+
+\section*{Conclusion}
+
+The TUI harness add-on line is past ``does the mechanism work'' and into
+``close the production-shaped gaps.'' Two real harnesses run end-to-end through
+the bridge under the SDK contract, with credentials, projection, and launch all
+host-owned and the TUI proven live. The remaining work is bounded: the
+qualification gate, the external-terminal path, and a short list of follow-ups
+recorded above.
+
+\end{document}
